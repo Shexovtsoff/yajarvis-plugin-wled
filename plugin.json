@@ -1,0 +1,254 @@
+{
+  "id": "wled",
+  "name": "WLED",
+  "version": "0.1.0",
+  "description": "Управление лентами WLED (питание, яркость, цвет, 180+ эффектов, палитры, пресеты, таймер сна) и живая светомузыка по UDP DRGB/DNRGB.",
+  "author": "Shexovtsoff",
+  "homepage": "https://github.com/Shexovtsoff/yajarvis-plugin-wled",
+  "kind": "lua",
+  "main": "main.lua",
+  "api": 1,
+  "min_core": "0.11.3",
+  "reboot_on_update": false,
+  "category": "home",
+  "icon": "icon.svg",
+  "provides": ["commands", "tools"],
+  "permissions": [
+    "commands",
+    "tools",
+    "network",
+    "storage",
+    "timers",
+    "spectrum",
+    "udp"
+  ],
+  "network_allow": [
+    "192.168.0.0/16",
+    "10.0.0.0/8",
+    "172.16.0.0/12"
+  ],
+  "settings": [
+    {
+      "key": "host",
+      "label": "IP адрес WLED",
+      "type": "text",
+      "default": "",
+      "section": "Подключение",
+      "hint": "Локальный IP контроллера WLED без http:// (например: 192.168.1.7)"
+    },
+    {
+      "key": "http_port",
+      "label": "HTTP порт",
+      "type": "number",
+      "default": 80,
+      "section": "Подключение",
+      "hint": "Обычно 80 (1–65535)."
+    },
+    {
+      "key": "udp_port",
+      "label": "UDP порт (Realtime)",
+      "type": "number",
+      "default": 0,
+      "section": "Подключение",
+      "hint": "0 — определить автоматически из WLED (обычно 21324)."
+    },
+    {
+      "key": "led_count",
+      "label": "Количество светодиодов",
+      "type": "number",
+      "default": 0,
+      "section": "Подключение",
+      "hint": "0 — определить автоматически из WLED (/json/info)."
+    },
+    {
+      "key": "extra_hosts",
+      "label": "Дополнительные ленты",
+      "type": "table",
+      "section": "Подключение",
+      "max_items": 8,
+      "add_label": "Добавить ленту",
+      "item_label": "Лента",
+      "hint": "Если нужно синхронно управлять несколькими контроллерами WLED.",
+      "columns": [
+        { "key": "name", "label": "Название" },
+        { "key": "host", "label": "IP" },
+        { "key": "enabled", "label": "Вкл" }
+      ],
+      "fields": [
+        { "key": "enabled", "label": "Включена", "type": "bool", "default": true },
+        { "key": "name", "label": "Название", "type": "text", "default": "Лента 2" },
+        { "key": "host", "label": "IP адрес", "type": "text", "default": "" },
+        { "key": "http_port", "label": "HTTP порт", "type": "number", "default": 80 },
+        { "key": "udp_port", "label": "UDP порт (0 — авто)", "type": "number", "default": 0 },
+        { "key": "led_count", "label": "Диодов (0 — авто)", "type": "number", "default": 0 }
+      ]
+    },
+    {
+      "key": "music_enabled",
+      "label": "Включить светомузыку",
+      "type": "bool",
+      "default": false,
+      "section": "Светомузыка",
+      "hint": "Потоковая отправка кадров в WLED по UDP (DRGB / DNRGB)."
+    },
+    {
+      "key": "music_auto",
+      "label": "Автозапуск с музыкой",
+      "type": "bool",
+      "default": false,
+      "section": "Светомузыка",
+      "hint": "Автоматически включать поток, когда на станции играет музыка, и останавливать при паузе."
+    },
+    {
+      "key": "music_mode",
+      "label": "Режим светомузыки",
+      "type": "select",
+      "default": "Эквалайзер от центра",
+      "section": "Светомузыка",
+      "options": [
+        "Эквалайзер от центра",
+        "Спектр по всей длине",
+        "Пульс баса и бочки",
+        "Бегущая волна",
+        "VU-метр с пиком",
+        "Искры на бит",
+        "Клубный стробоскоп",
+        "Северное сияние",
+        "Перелив цветов обложки",
+        "Зеркало кольца станции"
+      ]
+    },
+    {
+      "key": "music_palette",
+      "label": "Палитра светомузыки",
+      "type": "select",
+      "default": "Цвета обложки трека",
+      "section": "Светомузыка",
+      "options": [
+        "Цвета обложки трека",
+        "Радуга",
+        "Киберпанк",
+        "Огонь",
+        "Океан",
+        "Аврора",
+        "Закат",
+        "Свои цвета"
+      ]
+    },
+    {
+      "key": "music_brightness",
+      "label": "Яркость светомузыки",
+      "type": "range",
+      "min": 5,
+      "max": 100,
+      "step": 5,
+      "unit": "%",
+      "default": 85,
+      "section": "Светомузыка"
+    },
+    {
+      "key": "music_sensitivity",
+      "label": "Чувствительность",
+      "type": "range",
+      "min": 25,
+      "max": 250,
+      "step": 5,
+      "unit": "%",
+      "default": 120,
+      "section": "Светомузыка"
+    },
+    {
+      "key": "music_smoothing",
+      "label": "Плавность",
+      "type": "range",
+      "min": 0,
+      "max": 90,
+      "step": 5,
+      "unit": "%",
+      "default": 45,
+      "section": "Светомузыка"
+    },
+    {
+      "key": "music_interval_ms",
+      "label": "Интервал кадров",
+      "type": "range",
+      "min": 33,
+      "max": 120,
+      "step": 1,
+      "unit": " мс",
+      "default": 40,
+      "section": "Светомузыка",
+      "hint": "33 мс ≈ 30 FPS, 40 мс ≈ 25 FPS, 50 мс = 20 FPS."
+    },
+    {
+      "key": "music_mirror",
+      "label": "Зеркалить ленту",
+      "type": "bool",
+      "default": false,
+      "section": "Светомузыка"
+    },
+    {
+      "key": "music_reverse",
+      "label": "Развернуть направление",
+      "type": "bool",
+      "default": false,
+      "section": "Светомузыка"
+    },
+    {
+      "key": "music_color1",
+      "label": "Свой цвет 1 (HEX)",
+      "type": "text",
+      "default": "#00e5ff",
+      "section": "Светомузыка"
+    },
+    {
+      "key": "music_color2",
+      "label": "Свой цвет 2 (HEX)",
+      "type": "text",
+      "default": "#ff2a85",
+      "section": "Светомузыка"
+    },
+    {
+      "key": "gamma",
+      "label": "Гамма-коррекция",
+      "type": "bool",
+      "default": true,
+      "section": "Дополнительно",
+      "hint": "Более плавные переходы на малой яркости в режиме светомузыки."
+    },
+    {
+      "key": "transition",
+      "label": "Плавность переключения WLED",
+      "type": "range",
+      "min": 0,
+      "max": 30,
+      "step": 1,
+      "unit": "×0.1с",
+      "default": 7,
+      "section": "Дополнительно"
+    },
+    {
+      "key": "udp_timeout",
+      "label": "Таймаут UDP в WLED (сек)",
+      "type": "number",
+      "default": 2,
+      "section": "Дополнительно",
+      "hint": "Через сколько секунд после остановки потока WLED вернётся к обычному режиму (1–10)."
+    },
+    {
+      "key": "restore_after_music",
+      "label": "Включать WLED перед светомузыкой",
+      "type": "bool",
+      "default": true,
+      "section": "Дополнительно"
+    }
+  ],
+  "actions": [
+    { "id": "toggle-power", "label": "Вкл / Выкл", "kind": "primary" },
+    { "id": "music-toggle", "label": "Светомузыка", "kind": "ghost" },
+    { "id": "prev-mode", "label": "Пред. режим", "kind": "ghost" },
+    { "id": "next-mode", "label": "След. режим", "kind": "ghost" },
+    { "id": "next-palette", "label": "След. палитра", "kind": "ghost" },
+    { "id": "sync-info", "label": "Обновить WLED", "kind": "ghost" }
+  ]
+}
