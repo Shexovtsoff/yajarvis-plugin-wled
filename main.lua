@@ -348,32 +348,31 @@ local function clean_host(h)
   return h, nil
 end
 
+local function target_key(t)
+  return tostring(t.host) .. ":" .. tostring(t.http_port or 80)
+end
+
+local function is_enabled_flag(v)
+  if v == nil then return true end
+  if type(v) == "boolean" then return v end
+  if type(v) == "string" then return v ~= "false" and v ~= "0" end
+  if type(v) == "number" then return v ~= 0 end
+  return true
+end
+
 local function build_targets()
   local list = {}
-  local main_host, main_url_port = clean_host(cfg("host", ""))
-  if main_host ~= "" then
-    local hp = math.floor(cfg_num("http_port", main_url_port or 80, 1, 65535))
-    if main_url_port and (cfg("http_port", nil) == nil or tonumber(cfg("http_port", 80)) == 80) then
-      hp = clamp(math.floor(main_url_port), 1, 65535)
-    end
-    list[#list + 1] = {
-      name = "Основная",
-      host = main_host,
-      http_port = hp,
-      cfg_udp_port = math.floor(cfg_num("udp_port", 0, 0, 65535)),
-      cfg_led_count = math.floor(cfg_num("led_count", 0, 0, 1500)),
-      udp_port = math.floor(cfg_num("udp_port", 0, 0, 65535)),
-      led_count = math.floor(cfg_num("led_count", 0, 0, 1500)),
-    }
-  end
-  local extras = cfg("extra_hosts", nil)
-  if type(extras) == "table" then
-    for i = 1, #extras do
-      local row = extras[i]
-      if type(row) == "table" and row.enabled ~= false then
+  local strips = cfg("strips", nil)
+  if type(strips) == "table" then
+    for i = 1, #strips do
+      local row = strips[i]
+      if type(row) == "table" and is_enabled_flag(row.enabled) then
         local eh, eh_port = clean_host(row.host)
         if eh ~= "" then
           local ep = math.floor(tonumber(row.http_port) or eh_port or 80)
+          if eh_port and (row.http_port == nil or tonumber(row.http_port) == 80) then
+            ep = math.floor(eh_port)
+          end
           local eup = math.floor(tonumber(row.udp_port) or 0)
           local elc = math.floor(tonumber(row.led_count) or 0)
           list[#list + 1] = {
@@ -385,6 +384,48 @@ local function build_targets()
             udp_port = clamp(eup, 0, 65535),
             led_count = clamp(elc, 0, 1500),
           }
+        end
+      end
+    end
+  end
+  -- Backward compatibility if migrating from legacy host / extra_hosts settings
+  if #list == 0 then
+    local main_host, main_url_port = clean_host(cfg("host", ""))
+    if main_host ~= "" then
+      local hp = math.floor(cfg_num("http_port", main_url_port or 80, 1, 65535))
+      if main_url_port and (cfg("http_port", nil) == nil or tonumber(cfg("http_port", 80)) == 80) then
+        hp = clamp(math.floor(main_url_port), 1, 65535)
+      end
+      list[#list + 1] = {
+        name = "Основная",
+        host = main_host,
+        http_port = hp,
+        cfg_udp_port = math.floor(cfg_num("udp_port", 0, 0, 65535)),
+        cfg_led_count = math.floor(cfg_num("led_count", 0, 0, 1500)),
+        udp_port = math.floor(cfg_num("udp_port", 0, 0, 65535)),
+        led_count = math.floor(cfg_num("led_count", 0, 0, 1500)),
+      }
+    end
+    local extras = cfg("extra_hosts", nil)
+    if type(extras) == "table" then
+      for i = 1, #extras do
+        local row = extras[i]
+        if type(row) == "table" and is_enabled_flag(row.enabled) then
+          local eh, eh_port = clean_host(row.host)
+          if eh ~= "" then
+            local ep = math.floor(tonumber(row.http_port) or eh_port or 80)
+            local eup = math.floor(tonumber(row.udp_port) or 0)
+            local elc = math.floor(tonumber(row.led_count) or 0)
+            list[#list + 1] = {
+              name = trim(tostring(row.name or ("Лента " .. i))),
+              host = eh,
+              http_port = clamp(ep, 1, 65535),
+              cfg_udp_port = clamp(eup, 0, 65535),
+              cfg_led_count = clamp(elc, 0, 1500),
+              udp_port = clamp(eup, 0, 65535),
+              led_count = clamp(elc, 0, 1500),
+            }
+          end
         end
       end
     end
@@ -449,12 +490,16 @@ local function update_status(custom)
     return
   end
   if #state.targets == 0 then
-    jarvis.status("Укажите IP адрес WLED в настройках")
+    jarvis.status("Добавьте ленту WLED в списке выше")
     return
   end
   local t = state.targets[1]
   local parts = {}
-  parts[#parts + 1] = t.host
+  if #state.targets > 1 then
+    parts[#parts + 1] = tostring(#state.targets) .. " ленты (" .. t.host .. ")"
+  else
+    parts[#parts + 1] = t.host
+  end
   if state.online_ok then
     local lc = t.led_count or 0
     if lc > 0 then
@@ -486,7 +531,16 @@ end
 
 local function save_cache()
   pcall(function()
+    local strips_meta = {}
+    for i = 1, #state.targets do
+      local t = state.targets[i]
+      strips_meta[target_key(t)] = {
+        led_count = t.led_count,
+        udp_port = t.udp_port,
+      }
+    end
     jarvis.store.set("wled_meta", {
+      strips = strips_meta,
       led_count = state.targets[1] and state.targets[1].led_count or nil,
       udp_port = state.targets[1] and state.targets[1].udp_port or nil,
       mode_override = state.last_mode_override,
@@ -499,12 +553,24 @@ end
 local function load_cache()
   local ok, data = pcall(jarvis.store.get, "wled_meta")
   if ok and type(data) == "table" then
-    if state.targets[1] then
-      if state.targets[1].cfg_led_count == 0 and tonumber(data.led_count) and tonumber(data.led_count) > 0 then
-        state.targets[1].led_count = math.floor(tonumber(data.led_count))
-      end
-      if state.targets[1].cfg_udp_port == 0 and tonumber(data.udp_port) and tonumber(data.udp_port) > 0 then
-        state.targets[1].udp_port = math.floor(tonumber(data.udp_port))
+    local sm = type(data.strips) == "table" and data.strips or nil
+    for i = 1, #state.targets do
+      local t = state.targets[i]
+      local entry = sm and sm[target_key(t)] or nil
+      if type(entry) == "table" then
+        if t.cfg_led_count == 0 and tonumber(entry.led_count) and tonumber(entry.led_count) > 0 then
+          t.led_count = math.floor(tonumber(entry.led_count))
+        end
+        if t.cfg_udp_port == 0 and tonumber(entry.udp_port) and tonumber(entry.udp_port) > 0 then
+          t.udp_port = math.floor(tonumber(entry.udp_port))
+        end
+      elseif i == 1 then
+        if t.cfg_led_count == 0 and tonumber(data.led_count) and tonumber(data.led_count) > 0 then
+          t.led_count = math.floor(tonumber(data.led_count))
+        end
+        if t.cfg_udp_port == 0 and tonumber(data.udp_port) and tonumber(data.udp_port) > 0 then
+          t.udp_port = math.floor(tonumber(data.udp_port))
+        end
       end
     end
     if type(data.mode_override) == "string" and MODE_LABELS[data.mode_override] then
@@ -612,20 +678,21 @@ local function sync_wled_info()
   return any_ok, last_err
 end
 
--- Send a raw JSON payload to all configured WLED targets
+-- Send a raw JSON payload to active targets (single matched strip or all configured WLED strips)
 local function post_state_all(json_body)
-  if #state.targets == 0 then
-    return false, "IP адрес WLED не настроен"
+  local targets = state.active_targets or state.targets
+  if #targets == 0 then
+    return false, "Ленты WLED не настроены"
   end
   local ok_count = 0
   local last_err = nil
-  for i = 1, #state.targets do
-    local t = state.targets[i]
+  for i = 1, #targets do
+    local t = targets[i]
     local res, err = http_json(base_url(t) .. "/json/state", "POST", json_body, 2500)
     if res then
       ok_count = ok_count + 1
-      if i == 1 and type(res) == "table" then
-        -- Update cached state if WLED returned verbose state or merge key fields
+      if t == state.targets[1] and type(res) == "table" then
+        -- Update cached state if WLED returned verbose state
         if type(res.state) == "table" then
           state.wled_state = res.state
         end
@@ -643,6 +710,56 @@ local function post_state_all(json_body)
   state.last_sync_err = last_err or "оффлайн"
   update_status()
   return false, last_err or "нет связи с WLED"
+end
+
+local function find_target_by_name(query)
+  local q = jarvis.norm(tostring(query or ""))
+  if q == "" then return nil end
+  for i = 1, #state.targets do
+    local t = state.targets[i]
+    if jarvis.norm(t.name or "") == q then return t end
+  end
+  for i = 1, #state.targets do
+    local t = state.targets[i]
+    local nm = jarvis.norm(t.name or "")
+    if #nm >= 2 and (q:find(nm, 1, true) or nm:find(q, 1, true)) then return t end
+  end
+  return nil
+end
+
+local function find_target_in_text(norm_text)
+  if #state.targets <= 1 then return nil end
+  for i = 1, #state.targets do
+    local t = state.targets[i]
+    local nm = jarvis.norm(t.name or "")
+    if #nm >= 2 and nm ~= "лента" and nm ~= "wled" and nm ~= "подсветка" and nm ~= "гирлянда" then
+      if norm_text:find(nm, 1, true) then
+        return t
+      end
+      -- UTF-8 safe stem match for simple Russian inflections (e.g. "телевизора" -> "телевизор")
+      local ulen = utf8.len(nm)
+      if ulen and ulen >= 5 then
+        local stem = nm:gsub("[%z\1-\127\194-\244][\128-\191]*$", "")
+        if stem ~= "" and norm_text:find(stem, 1, true) then
+          return t
+        end
+      end
+    end
+  end
+  return nil
+end
+
+local function with_target(target, fn)
+  local prev = state.active_targets
+  if target then
+    state.active_targets = { target }
+  else
+    state.active_targets = nil
+  end
+  local ok, res = pcall(fn)
+  state.active_targets = prev
+  if not ok then error(res) end
+  return res
 end
 
 local function set_power(on)
@@ -1516,6 +1633,9 @@ local function handle_command(raw_text)
     return nil
   end
 
+  local only = find_target_in_text(t)
+  return with_target(only, function()
+
   -- Status / check
   if t:find("статус", 1, true) or t:find("состояни", 1, true) or t:find("проверь", 1, true) then
     local ok, err = sync_wled_info()
@@ -1658,6 +1778,7 @@ local function handle_command(raw_text)
   end
 
   return nil
+  end)
 end
 
 -- =========================================================================
@@ -1667,20 +1788,28 @@ end
 local TOOLS = {
   {
     name = "wled_power",
-    description = "Включить или выключить светодиодную ленту WLED.",
+    description = "Включить или выключить светодиодную ленту WLED (одну по имени или все сразу).",
     parameters = {
       type = "object",
       properties = {
         on = { type = "boolean", description = "true — включить, false — выключить" },
+        strip = { type = "string", description = "Название ленты из списка (необязательно; если пусто — все ленты)" },
       },
       required = { "on" },
     },
     handler = function(args)
       local on = args and args.on == true
-      if not on and state.music_active then stop_music() end
-      local ok, err = set_power(on)
-      if not ok then return "Ошибка WLED: " .. tostring(err) end
-      return on and "Лента WLED включена" or "Лента WLED выключена"
+      local only = args and args.strip and find_target_by_name(args.strip) or nil
+      if args and args.strip and args.strip ~= "" and not only then
+        return "Лента не найдена: " .. tostring(args.strip)
+      end
+      if not on and not only and state.music_active then stop_music() end
+      return with_target(only, function()
+        local ok, err = set_power(on)
+        if not ok then return "Ошибка WLED: " .. tostring(err) end
+        local who = only and ("«" .. only.name .. "» ") or ""
+        return on and ("Лента WLED " .. who .. "включена") or ("Лента WLED " .. who .. "выключена")
+      end)
     end,
   },
   {
@@ -1694,32 +1823,39 @@ local TOOLS = {
         r = { type = "number", description = "Красный 0..255" },
         g = { type = "number", description = "Зелёный 0..255" },
         b = { type = "number", description = "Синий 0..255" },
+        strip = { type = "string", description = "Название ленты из списка (необязательно; если пусто — все ленты)" },
       },
     },
     handler = function(args)
       args = args or {}
-      if state.music_active then stop_music() end
-      local bri = tonumber(args.brightness)
-      if args.r and args.g and args.b then
-        local ok, err = set_color_rgb(tonumber(args.r), tonumber(args.g), tonumber(args.b), bri)
-        return ok and "Цвет ленты установлен" or ("Ошибка: " .. tostring(err))
-      elseif type(args.color) == "string" and args.color ~= "" then
-        if args.color:match("^#?%x%x%x%x%x%x$") then
-          local r, g, b = parse_hex_rgb(args.color)
-          local ok, err = set_color_rgb(r, g, b, bri)
+      local only = args.strip and args.strip ~= "" and find_target_by_name(args.strip) or nil
+      if args.strip and args.strip ~= "" and not only then
+        return "Лента не найдена: " .. tostring(args.strip)
+      end
+      if not only and state.music_active then stop_music() end
+      return with_target(only, function()
+        local bri = tonumber(args.brightness)
+        if args.r and args.g and args.b then
+          local ok, err = set_color_rgb(tonumber(args.r), tonumber(args.g), tonumber(args.b), bri)
           return ok and "Цвет ленты установлен" or ("Ошибка: " .. tostring(err))
+        elseif type(args.color) == "string" and args.color ~= "" then
+          if args.color:match("^#?%x%x%x%x%x%x$") then
+            local r, g, b = parse_hex_rgb(args.color)
+            local ok, err = set_color_rgb(r, g, b, bri)
+            return ok and "Цвет ленты установлен" or ("Ошибка: " .. tostring(err))
+          end
+          local rgb = find_color(jarvis.norm(args.color))
+          if rgb then
+            local ok, err = set_color_rgb(rgb[1], rgb[2], rgb[3], bri)
+            return ok and ("Цвет ленты: " .. args.color) or ("Ошибка: " .. tostring(err))
+          end
         end
-        local rgb = find_color(jarvis.norm(args.color))
-        if rgb then
-          local ok, err = set_color_rgb(rgb[1], rgb[2], rgb[3], bri)
-          return ok and ("Цвет ленты: " .. args.color) or ("Ошибка: " .. tostring(err))
+        if bri then
+          local ok, err, applied = set_brightness_pct(bri)
+          return ok and ("Яркость ленты: " .. tostring(applied) .. "%") or ("Ошибка: " .. tostring(err))
         end
-      end
-      if bri then
-        local ok, err, applied = set_brightness_pct(bri)
-        return ok and ("Яркость ленты: " .. tostring(applied) .. "%") or ("Ошибка: " .. tostring(err))
-      end
-      return "Укажите яркость или цвет"
+        return "Укажите яркость или цвет"
+      end)
     end,
   },
   {
@@ -1733,29 +1869,36 @@ local TOOLS = {
         palette = { type = "string", description = "Название палитры (например закат, океан, радуга, Sunset)" },
         speed = { type = "number", description = "Скорость 0..100%" },
         intensity = { type = "number", description = "Интенсивность 0..100%" },
+        strip = { type = "string", description = "Название ленты из списка (необязательно; если пусто — все ленты)" },
       },
     },
     handler = function(args)
       args = args or {}
-      if state.music_active then stop_music() end
-      local fx_id = tonumber(args.effect_id)
-      local fx_name = fx_id and ("ID " .. tostring(fx_id)) or nil
-      if not fx_id and type(args.effect) == "string" then
-        local fx = find_effect_by_name(args.effect)
-        if not fx then return "Эффект не найден: " .. args.effect end
-        fx_id = fx.id
-        fx_name = fx.name
+      local only = args.strip and args.strip ~= "" and find_target_by_name(args.strip) or nil
+      if args.strip and args.strip ~= "" and not only then
+        return "Лента не найдена: " .. tostring(args.strip)
       end
-      if not fx_id then return "Укажите название или ID эффекта" end
-      local pal_id = nil
-      if type(args.palette) == "string" and args.palette ~= "" then
-        local pal = find_palette_by_name(args.palette)
-        if pal then pal_id = pal.id end
-      end
-      local sx = tonumber(args.speed) and math.floor(clamp(tonumber(args.speed), 0, 100) * 255 / 100 + 0.5) or nil
-      local ix = tonumber(args.intensity) and math.floor(clamp(tonumber(args.intensity), 0, 100) * 255 / 100 + 0.5) or nil
-      local ok, err = set_effect(fx_id, pal_id, sx, ix)
-      return ok and ("Включён эффект WLED: " .. fx_name) or ("Ошибка: " .. tostring(err))
+      if not only and state.music_active then stop_music() end
+      return with_target(only, function()
+        local fx_id = tonumber(args.effect_id)
+        local fx_name = fx_id and ("ID " .. tostring(fx_id)) or nil
+        if not fx_id and type(args.effect) == "string" then
+          local fx = find_effect_by_name(args.effect)
+          if not fx then return "Эффект не найден: " .. args.effect end
+          fx_id = fx.id
+          fx_name = fx.name
+        end
+        if not fx_id then return "Укажите название или ID эффекта" end
+        local pal_id = nil
+        if type(args.palette) == "string" and args.palette ~= "" then
+          local pal = find_palette_by_name(args.palette)
+          if pal then pal_id = pal.id end
+        end
+        local sx = tonumber(args.speed) and math.floor(clamp(tonumber(args.speed), 0, 100) * 255 / 100 + 0.5) or nil
+        local ix = tonumber(args.intensity) and math.floor(clamp(tonumber(args.intensity), 0, 100) * 255 / 100 + 0.5) or nil
+        local ok, err = set_effect(fx_id, pal_id, sx, ix)
+        return ok and ("Включён эффект WLED: " .. fx_name) or ("Ошибка: " .. tostring(err))
+      end)
     end,
   },
   {
@@ -1765,15 +1908,22 @@ local TOOLS = {
       type = "object",
       properties = {
         id = { type = "number", description = "Номер пресета (1..250)" },
+        strip = { type = "string", description = "Название ленты из списка (необязательно; если пусто — все ленты)" },
       },
       required = { "id" },
     },
     handler = function(args)
       local id = args and tonumber(args.id)
       if not id or id < 1 then return "Неверный номер пресета" end
-      if state.music_active then stop_music() end
-      local ok, err = set_preset(id)
-      return ok and ("Включён пресет WLED #" .. tostring(id)) or ("Ошибка: " .. tostring(err))
+      local only = args and args.strip and args.strip ~= "" and find_target_by_name(args.strip) or nil
+      if args and args.strip and args.strip ~= "" and not only then
+        return "Лента не найдена: " .. tostring(args.strip)
+      end
+      if not only and state.music_active then stop_music() end
+      return with_target(only, function()
+        local ok, err = set_preset(id)
+        return ok and ("Включён пресет WLED #" .. tostring(id)) or ("Ошибка: " .. tostring(err))
+      end)
     end,
   },
   {
@@ -1825,25 +1975,44 @@ local TOOLS = {
       type = "object",
       properties = {
         minutes = { type = "number", description = "Через сколько минут выключить (0 — отменить таймер)" },
+        strip = { type = "string", description = "Название ленты из списка (необязательно; если пусто — все ленты)" },
       },
       required = { "minutes" },
     },
     handler = function(args)
       local m = args and tonumber(args.minutes) or 0
-      local ok, err = set_nightlight(m)
-      if not ok then return "Ошибка: " .. tostring(err) end
-      return m > 0 and ("Таймер WLED установлен на " .. tostring(math.floor(m)) .. " мин") or "Таймер WLED отменён"
+      local only = args and args.strip and args.strip ~= "" and find_target_by_name(args.strip) or nil
+      if args and args.strip and args.strip ~= "" and not only then
+        return "Лента не найдена: " .. tostring(args.strip)
+      end
+      return with_target(only, function()
+        local ok, err = set_nightlight(m)
+        if not ok then return "Ошибка: " .. tostring(err) end
+        return m > 0 and ("Таймер WLED установлен на " .. tostring(math.floor(m)) .. " мин") or "Таймер WLED отменён"
+      end)
     end,
   },
   {
     name = "wled_status",
-    description = "Получить текущее состояние ленты WLED (питание, яркость, светодиоды, версия, режим светомузыки, доступность спектра).",
+    description = "Получить текущее состояние лент WLED (список, питание, яркость, светодиоды, версия, режим светомузыки, доступность спектра).",
     parameters = { type = "object", properties = {} },
     handler = function()
       local ok, err = sync_wled_info()
       if not ok then return "WLED недоступен: " .. tostring(err) end
       local sok, spec = pcall(jarvis.music.spectrum)
+      local strips_list = {}
+      for i = 1, #state.targets do
+        local t = state.targets[i]
+        strips_list[#strips_list + 1] = {
+          name = t.name,
+          host = t.host,
+          http_port = t.http_port,
+          leds = t.led_count,
+          udp_port = t.udp_port,
+        }
+      end
       local info = {
+        strips = strips_list,
         host = state.targets[1] and state.targets[1].host or "",
         name = state.wled_info and state.wled_info.name or "WLED",
         version = state.wled_info and state.wled_info.ver or "?",

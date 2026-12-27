@@ -1,7 +1,7 @@
 {
   "id": "wled",
   "name": "WLED",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Управление лентами WLED (питание, яркость, цвет, 180+ эффектов, палитры, пресеты, таймер сна) и живая светомузыка по UDP DRGB/DNRGB.",
   "author": "Shexovtsoff",
   "homepage": "https://github.com/Shexovtsoff/yajarvis-plugin-wled",
@@ -29,46 +29,14 @@
   ],
   "settings": [
     {
-      "key": "host",
-      "label": "IP адрес WLED",
-      "type": "text",
-      "default": "",
-      "section": "Подключение",
-      "hint": "Локальный IP контроллера WLED без http:// (например: 192.168.1.7)"
-    },
-    {
-      "key": "http_port",
-      "label": "HTTP порт",
-      "type": "number",
-      "default": 80,
-      "section": "Подключение",
-      "hint": "Обычно 80 (1–65535)."
-    },
-    {
-      "key": "udp_port",
-      "label": "UDP порт (Realtime)",
-      "type": "number",
-      "default": 0,
-      "section": "Подключение",
-      "hint": "0 — определить автоматически из WLED (обычно 21324)."
-    },
-    {
-      "key": "led_count",
-      "label": "Количество светодиодов",
-      "type": "number",
-      "default": 0,
-      "section": "Подключение",
-      "hint": "0 — определить автоматически из WLED (/json/info)."
-    },
-    {
-      "key": "extra_hosts",
-      "label": "Дополнительные ленты",
+      "key": "strips",
+      "label": "Ленты WLED",
       "type": "table",
-      "section": "Подключение",
-      "max_items": 8,
+      "reorder": true,
+      "max_items": 16,
       "add_label": "Добавить ленту",
       "item_label": "Лента",
-      "hint": "Если нужно синхронно управлять несколькими контроллерами WLED.",
+      "hint": "Добавьте одну или несколько лент WLED. Список можно выгрузить и загрузить в JSON. Для портов и количества диодов 0 — определить автоматически.",
       "columns": [
         { "key": "name", "label": "Название" },
         { "key": "host", "label": "IP" },
@@ -76,12 +44,13 @@
       ],
       "fields": [
         { "key": "enabled", "label": "Включена", "type": "bool", "default": true },
-        { "key": "name", "label": "Название", "type": "text", "default": "Лента 2" },
-        { "key": "host", "label": "IP адрес", "type": "text", "default": "" },
-        { "key": "http_port", "label": "HTTP порт", "type": "number", "default": 80 },
-        { "key": "udp_port", "label": "UDP порт (0 — авто)", "type": "number", "default": 0 },
-        { "key": "led_count", "label": "Диодов (0 — авто)", "type": "number", "default": 0 }
-      ]
+        { "key": "name", "label": "Название", "type": "text", "default": "Лента", "hint": "Например: Комната, Подсветка стола, ТВ." },
+        { "key": "host", "label": "IP адрес WLED", "type": "text", "required": true, "default": "", "hint": "Локальный IP без http:// (например: 192.168.1.7)." },
+        { "key": "http_port", "label": "HTTP порт", "type": "number", "default": 80, "hint": "Обычно 80." },
+        { "key": "udp_port", "label": "UDP порт (0 — авто)", "type": "number", "default": 0, "hint": "0 — взять из WLED (обычно 21324)." },
+        { "key": "led_count", "label": "Диодов (0 — авто)", "type": "number", "default": 0, "hint": "0 — определить автоматически из WLED." }
+      ],
+      "default": []
     },
     {
       "key": "music_enabled",
