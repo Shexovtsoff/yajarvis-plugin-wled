@@ -3,7 +3,7 @@
 [![Release](https://img.shields.io/github/v/release/Shexovtsoff/yajarvis-plugin-wled)](https://github.com/Shexovtsoff/yajarvis-plugin-wled/releases/latest)
 [![Editor](https://img.shields.io/badge/Matrix%20Studio-16%C3%9716-00e5ff?logo=githubpages&logoColor=white)](https://shexovtsoff.github.io/yajarvis-plugin-wled/)
 [![YaJarvis](https://img.shields.io/badge/YaJarvis-0.11.3%2B-7c5cff)](https://github.com/newfpv/YaJarvis)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
 Lua-плагин для [YaJarvis](https://github.com/newfpv/YaJarvis) для управления контроллерами **WLED**: питание, яркость, цвета, 180+ встроенных эффектов, палитры, пресеты, таймер сна, живая светомузыка по **UDP DRGB/DNRGB** и поддержка **светодиодных матриц 16×16** (до **30 FPS**) с эмоциями, реакцией на диалог, лампами и пользовательскими покадровыми анимациями.
 
@@ -100,4 +100,4 @@ Lua-плагин для [YaJarvis](https://github.com/newfpv/YaJarvis) для у
 
 ## Лицензия
 
-[MIT](LICENSE)
+MIT
