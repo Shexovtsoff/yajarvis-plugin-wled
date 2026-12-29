@@ -276,14 +276,18 @@
     flex-direction: column;
     align-items: center;
     gap: 5px;
-    cursor: pointer;
-    transition: border-color 0.12s, transform 0.1s;
+    cursor: grab;
+    transition: border-color 0.12s, transform 0.1s, opacity 0.12s;
   }
+  .frame-tile:active { cursor: grabbing; }
   .frame-tile:hover { border-color: #3d5070; }
   .frame-tile.active {
     border-color: var(--acc);
     box-shadow: 0 0 12px rgba(0, 229, 255, 0.25);
   }
+  .frame-tile.dragging { opacity: 0.4; transform: scale(0.95); }
+  .frame-tile.drop-before { box-shadow: -4px 0 0 0 var(--acc); }
+  .frame-tile.drop-after { box-shadow: 4px 0 0 0 var(--acc); }
   .frame-tile canvas {
     width: 64px;
     height: 64px;
@@ -764,11 +768,70 @@
     frameMsEl.value = frameMs[cur] > 0 ? String(frameMs[cur]) : "";
   }
 
+  let dragFrameIdx = null;
+
+  function moveFrame(from, insertAt) {
+    if (from === null || from < 0 || from >= frames.length) return;
+    let target = insertAt;
+    if (from < target) target -= 1;
+    if (target === from) return;
+    pushUndo();
+    const curFrameRef = frames[cur];
+    const [fg] = frames.splice(from, 1);
+    const [fm] = frameMs.splice(from, 1);
+    frames.splice(target, 0, fg);
+    frameMs.splice(target, 0, fm);
+    cur = Math.max(0, frames.indexOf(curFrameRef));
+    syncAll();
+  }
+
+  function clearDropMarks() {
+    framesStripEl.querySelectorAll(".drop-before,.drop-after,.dragging").forEach(el => {
+      el.classList.remove("drop-before", "drop-after", "dragging");
+    });
+  }
+
   function renderTimeline() {
     framesStripEl.innerHTML = "";
     frames.forEach((grid, i) => {
       const tile = document.createElement("div");
       tile.className = "frame-tile" + (i === cur ? " active" : "");
+      tile.draggable = true;
+      tile.addEventListener("dragstart", (e) => {
+        if (e.target.closest && e.target.closest("button")) { e.preventDefault(); return; }
+        dragFrameIdx = i;
+        tile.classList.add("dragging");
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", String(i));
+        }
+      });
+      tile.addEventListener("dragend", () => {
+        dragFrameIdx = null;
+        clearDropMarks();
+      });
+      tile.addEventListener("dragover", (e) => {
+        if (dragFrameIdx === null) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+        const rect = tile.getBoundingClientRect();
+        const after = (e.clientX - rect.left) > rect.width / 2;
+        tile.classList.toggle("drop-before", !after && dragFrameIdx !== i);
+        tile.classList.toggle("drop-after", after && dragFrameIdx !== i);
+      });
+      tile.addEventListener("dragleave", () => {
+        tile.classList.remove("drop-before", "drop-after");
+      });
+      tile.addEventListener("drop", (e) => {
+        e.preventDefault();
+        if (dragFrameIdx === null) return;
+        const rect = tile.getBoundingClientRect();
+        const after = (e.clientX - rect.left) > rect.width / 2;
+        const from = dragFrameIdx;
+        dragFrameIdx = null;
+        clearDropMarks();
+        moveFrame(from, after ? i + 1 : i);
+      });
       const tc = document.createElement("canvas");
       tc.width = 16; tc.height = 16;
       const tctx = tc.getContext("2d");
