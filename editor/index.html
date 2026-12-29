@@ -1,0 +1,1367 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>WLED Matrix 16×16 Studio</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --panel: #131822;
+    --panel2: #19202d;
+    --line: #252f42;
+    --fg: #e8eef7;
+    --fg2: #9aa7bd;
+    --fg3: #66758f;
+    --acc: #00e5ff;
+    --acc2: #7c5cff;
+    --ok: #2ee6a6;
+    --bad: #ff4d6d;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: radial-gradient(circle at 18% 0%, #162238 0%, var(--bg) 48%);
+    color: var(--fg);
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    min-height: 100vh;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 18px;
+    border-bottom: 1px solid var(--line);
+    background: rgba(11, 14, 20, 0.85);
+    backdrop-filter: blur(8px);
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    font-size: 16px;
+    letter-spacing: 0.2px;
+  }
+  .brand-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #fff, var(--acc) 45%, #006c85);
+    box-shadow: 0 0 12px var(--acc);
+  }
+  .badge {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--panel2);
+    border: 1px solid var(--line);
+    color: var(--fg2);
+    font-weight: 600;
+  }
+  .header-actions {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  button, select, input[type="number"], input[type="text"] {
+    font: inherit;
+    color: var(--fg);
+    background: var(--panel2);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 7px 11px;
+    font-size: 13px;
+    outline: none;
+    transition: border-color 0.15s, background 0.15s, transform 0.08s;
+  }
+  button {
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 500;
+    user-select: none;
+  }
+  button:hover { border-color: #3a4a68; background: #20293a; }
+  button:active { transform: translateY(1px); }
+  button.primary {
+    background: linear-gradient(135deg, var(--acc), #00a8cc);
+    color: #06131a;
+    border-color: transparent;
+    font-weight: 700;
+  }
+  button.primary:hover { filter: brightness(1.08); }
+  button.active {
+    border-color: var(--acc);
+    background: rgba(0, 229, 255, 0.14);
+    color: var(--acc);
+  }
+  button.danger:hover { border-color: var(--bad); color: var(--bad); }
+  button.sm { padding: 5px 9px; font-size: 12px; }
+  main {
+    display: grid;
+    grid-template-columns: 270px minmax(340px, 1fr) 330px;
+    gap: 14px;
+    padding: 14px 18px 18px;
+    max-width: 1520px;
+    margin: 0 auto;
+  }
+  @media (max-width: 1120px) {
+    main { grid-template-columns: 1fr; }
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .card-title {
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.9px;
+    color: var(--fg2);
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .tool-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 7px;
+  }
+  .nudge-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 5px;
+    width: 126px;
+    margin: 0 auto;
+  }
+  .color-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  input[type="color"] {
+    width: 52px;
+    height: 38px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel2);
+    padding: 2px;
+    cursor: pointer;
+  }
+  .color-preview {
+    flex: 1;
+    height: 38px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    font-weight: 700;
+    text-shadow: 0 1px 3px rgba(0,0,0,0.85);
+  }
+  .slider-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .slider-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--fg2);
+  }
+  input[type="range"] {
+    width: 100%;
+    accent-color: var(--acc);
+    cursor: pointer;
+  }
+  .swatches {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    gap: 6px;
+  }
+  .swatch {
+    aspect-ratio: 1;
+    border-radius: 6px;
+    border: 2px solid transparent;
+    cursor: pointer;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.12);
+    transition: transform 0.08s, border-color 0.1s;
+  }
+  .swatch:hover { transform: scale(1.1); }
+  .swatch.selected { border-color: #fff; box-shadow: 0 0 8px rgba(255,255,255,0.65); }
+  .canvas-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+  .canvas-frame {
+    background: #05070b;
+    padding: 14px;
+    border-radius: 16px;
+    border: 1px solid #2b364c;
+    box-shadow: inset 0 0 28px rgba(0,0,0,0.9), 0 10px 30px rgba(0,0,0,0.45);
+    touch-action: none;
+  }
+  canvas#matrixCanvas {
+    display: block;
+    width: min(512px, calc(100vw - 92px));
+    height: min(512px, calc(100vw - 92px));
+    cursor: crosshair;
+  }
+  .canvas-meta {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: var(--fg2);
+  }
+  label.chk {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    font-size: 12.5px;
+    color: var(--fg2);
+    user-select: none;
+  }
+  label.chk input { accent-color: var(--acc); width: 15px; height: 15px; }
+  .timeline-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  .timeline-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .frames-strip {
+    display: flex;
+    gap: 10px;
+    overflow-x: auto;
+    padding: 6px 2px 10px;
+    min-height: 118px;
+  }
+  .frame-tile {
+    flex: 0 0 auto;
+    background: var(--panel2);
+    border: 2px solid var(--line);
+    border-radius: 10px;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    transition: border-color 0.12s, transform 0.1s;
+  }
+  .frame-tile:hover { border-color: #3d5070; }
+  .frame-tile.active {
+    border-color: var(--acc);
+    box-shadow: 0 0 12px rgba(0, 229, 255, 0.25);
+  }
+  .frame-tile canvas {
+    width: 64px;
+    height: 64px;
+    background: #05070b;
+    border-radius: 6px;
+    image-rendering: pixelated;
+  }
+  .frame-idx {
+    font-size: 11px;
+    font-family: ui-monospace, monospace;
+    color: var(--fg2);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .frame-tile-btns {
+    display: flex;
+    gap: 3px;
+  }
+  .frame-tile-btns button {
+    padding: 2px 5px;
+    font-size: 10.5px;
+    border-radius: 5px;
+  }
+  textarea#jsonBox {
+    width: 100%;
+    height: 290px;
+    resize: vertical;
+    background: #090c12;
+    color: #9be8ff;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    padding: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+    line-height: 1.45;
+  }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .stats {
+    font-size: 11.5px;
+    color: var(--fg3);
+    display: flex;
+    justify-content: space-between;
+    font-family: ui-monospace, monospace;
+  }
+  .toast {
+    position: fixed;
+    bottom: 18px;
+    right: 18px;
+    background: #172433;
+    border: 1px solid var(--acc);
+    color: var(--fg);
+    padding: 9px 14px;
+    border-radius: 10px;
+    font-size: 13px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    opacity: 0;
+    transform: translateY(8px);
+    pointer-events: none;
+    transition: opacity 0.18s, transform 0.18s;
+    z-index: 50;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .hint { font-size: 11.5px; color: var(--fg3); line-height: 1.35; }
+  .timeline-section {
+    max-width: 1520px;
+    margin: 0 auto;
+    padding: 0 18px 24px;
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="brand-dot"></span>
+    <span>WLED Matrix 16×16 Studio</span>
+  </div>
+  <div class="header-actions">
+    <select id="presetSelect" title="Загрузить пример">
+      <option value="">Пресеты...</option>
+      <option value="snow">❄ Снег</option>
+      <option value="tree">🎄 Ёлочка</option>
+      <option value="heart">❤ Пульс сердца</option>
+      <option value="smile">😊 Улыбка</option>
+    </select>
+    <button id="btnUndo" class="sm" title="Ctrl+Z">↩ Отмена</button>
+    <button id="btnRedo" class="sm" title="Ctrl+Y">↪ Повтор</button>
+    <button id="btnCopyJson" class="primary sm">📋 Копировать JSON</button>
+    <button id="btnDownload" class="sm">⬇ Скачать .json</button>
+    <button id="btnImportFile" class="sm">📂 Открыть .json</button>
+    <input type="file" id="fileInput" accept=".json,application/json" style="display:none" />
+  </div>
+</header>
+
+<main>
+  <!-- Left: Tools & Palette -->
+  <section class="card">
+    <div class="card-title"><span>Инструменты</span><span id="coordLabel">x:– y:–</span></div>
+    <div class="tool-grid">
+      <button class="tool active" data-tool="brush" title="B">🖌 Кисть</button>
+      <button class="tool" data-tool="eraser" title="E или ПКМ">🧽 Ластик</button>
+      <button class="tool" data-tool="fill" title="G">🪣 Заливка</button>
+      <button class="tool" data-tool="pick" title="I">💧 Пипетка</button>
+    </div>
+
+    <div class="card-title"><span>Цвет и яркость</span></div>
+    <div class="color-row">
+      <input type="color" id="baseColor" value="#00e5ff" />
+      <div class="color-preview" id="colorPreview">#00e5ff</div>
+    </div>
+    <div class="slider-row">
+      <div class="slider-head"><span>Яркость цвета</span><strong id="briVal">100%</strong></div>
+      <input type="range" id="colorBri" min="5" max="100" step="1" value="100" />
+    </div>
+    <div class="hint">Яркость применяется прямо к оттенку `#RRGGBB`, чтобы каждый пиксель светился нужной силой.</div>
+
+    <div class="card-title"><span>Палитра LED</span></div>
+    <div class="swatches" id="presetSwatches"></div>
+
+    <div class="card-title"><span>Недавние цвета</span></div>
+    <div class="swatches" id="recentSwatches"></div>
+
+    <div class="card-title"><span>Сдвиг и правка кадра</span></div>
+    <div class="nudge-grid">
+      <span></span>
+      <button class="sm" id="btnShiftUp" title="Сдвиг вверх">↑</button>
+      <span></span>
+      <button class="sm" id="btnShiftLeft" title="Сдвиг влево">←</button>
+      <button class="sm" id="btnMirrorH" title="Отразить по горизонтали">⇄</button>
+      <button class="sm" id="btnShiftRight" title="Сдвиг вправо">→</button>
+      <button class="sm" id="btnFlipV" title="Отразить по вертикали">⇅</button>
+      <button class="sm" id="btnShiftDown" title="Сдвиг вниз">↓</button>
+      <button class="sm danger" id="btnClearFrame" title="Очистить текущий кадр">✕</button>
+    </div>
+  </section>
+
+  <!-- Center: 16x16 Matrix Canvas -->
+  <section class="card canvas-wrap">
+    <div class="canvas-meta" style="width:100%;justify-content:space-between;">
+      <strong id="frameStatus">Кадр 1 / 1</strong>
+      <div class="row">
+        <label class="chk"><input type="checkbox" id="chkLedGlow" checked />Свечение LED</label>
+        <label class="chk"><input type="checkbox" id="chkGrid" checked />Сетка</label>
+        <label class="chk"><input type="checkbox" id="chkOnion" />Предыдущий кадр</label>
+      </div>
+    </div>
+    <div class="canvas-frame">
+      <canvas id="matrixCanvas" width="512" height="512"></canvas>
+    </div>
+    <div class="hint" style="text-align:center;">
+      ЛКМ — рисовать выбранным инструментом · ПКМ — быстрый ластик · Горячие клавиши: <b>B</b> кисть, <b>E</b> ластик, <b>G</b> заливка, <b>I</b> пипетка, <b>Space</b> пуск/стоп
+    </div>
+  </section>
+
+  <!-- Right: JSON Export / Import -->
+  <section class="card">
+    <div class="card-title">
+      <span>JSON для WLED</span>
+      <select id="exportFormat" class="sm" style="padding:3px 7px;font-size:11.5px;">
+        <option value="palette">Палитра + ASCII</option>
+        <option value="sparse">Разреженные пиксели</option>
+      </select>
+    </div>
+    <div class="row">
+      <label class="chk" style="flex:1;"><input type="checkbox" id="chkLoop" checked />Зациклить (`loop`)</label>
+      <span style="font-size:12px;color:var(--fg2);">Длительность кадра (мс):</span>
+      <input type="number" id="frameMs" min="0" max="60000" step="10" placeholder="авто" style="width:74px;padding:4px 7px;" title="0 или пусто = из FPS" />
+    </div>
+    <textarea id="jsonBox" spellcheck="false"></textarea>
+    <div class="stats">
+      <span id="jsonBytes">0 Б</span>
+      <span id="jsonFrames">1 кадр</span>
+      <span id="jsonColors">0 цветов</span>
+    </div>
+    <div class="row">
+      <button id="btnApplyJson" class="sm" style="flex:1;">📥 Загрузить из поля</button>
+      <button id="btnMinify" class="sm">Сжать</button>
+    </div>
+    <div class="hint">
+      В плагине: <b>Плагины → WLED → Матрица 16×16 → Свои анимации</b>. Выбери <b>«Своя (по имени / команде)»</b> или нужную эмоцию и вставь JSON.
+    </div>
+  </section>
+</main>
+
+<!-- Bottom: Timeline -->
+<section class="timeline-section">
+  <div class="card">
+    <div class="timeline-bar">
+      <div class="timeline-controls">
+        <button id="btnPlay" class="primary sm">▶ Пуск</button>
+        <div class="row" style="gap:6px;">
+          <span style="font-size:12px;color:var(--fg2);">FPS:</span>
+          <input type="range" id="fpsSlider" min="1" max="20" step="1" value="6" style="width:110px;" />
+          <strong id="fpsVal" style="font-size:12.5px;width:24px;">6</strong>
+        </div>
+        <button id="btnAddFrame" class="sm">＋ Новый кадр</button>
+        <label class="chk" title="При нажатии «Новый кадр» копировать содержимое текущего кадра">
+          <input type="checkbox" id="chkCopyPrev" checked />Копировать предыдущий кадр
+        </label>
+        <button id="btnDupFrame" class="sm">⧉ Дублировать</button>
+      </div>
+      <div class="row">
+        <button id="btnNewEmpty" class="sm danger">🗑 Сбросить проект</button>
+      </div>
+    </div>
+    <div class="frames-strip" id="framesStrip"></div>
+  </div>
+</section>
+
+<!-- Bottom: Ready-to-copy AI Prompt -->
+<section class="timeline-section">
+  <div class="card">
+    <div class="card-title">
+      <span>Промпт для любой нейросети (генерация JSON 16×16)</span>
+      <button id="btnCopyPrompt" class="primary sm">📋 Скопировать промпт</button>
+    </div>
+    <div class="row">
+      <span style="font-size:12.5px;color:var(--fg2);">Что нарисовать:</span>
+      <input type="text" id="promptIdea" value="мигающая ёлочка со снегом и гирляндой" placeholder="Например: бегущий кот, костёр, дождь, улыбающийся робот" style="flex:1;min-width:220px;" />
+      <span style="font-size:12.5px;color:var(--fg2);">Кадров:</span>
+      <input type="number" id="promptFrames" min="1" max="32" value="8" style="width:68px;padding:5px 7px;" />
+    </div>
+    <textarea id="promptBox" readonly style="width:100%;height:190px;resize:vertical;background:#090c12;color:#d6e2f5;border:1px solid var(--line);border-radius:9px;padding:10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:1.45;"></textarea>
+    <div class="hint">
+      Скопируй этот текст в любую нейросеть, получи готовый JSON и вставь его справа в <b>«JSON для WLED» → «Загрузить из поля»</b>, чтобы посмотреть и доработать по пикселям.
+    </div>
+  </div>
+</section>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const W = 16, H = 16, N = 256;
+  const STORAGE_KEY = "wled_matrix_studio_v1";
+  const SYMBOLS = "RGBYWPOCTSLABCDEFHIJKMNQUVXZ0123456789abcdefghijklmnopqrstuvwxyz!@$%^&*()-+=<>?/~:;".split("");
+
+  const PRESET_COLORS = [
+    "#ff2a4d", "#ff6b35", "#ff922b", "#ffd43b", "#1fa84a", "#0f6b2f", "#2ee6a6", "#00e5ff",
+    "#22b8cf", "#339af0", "#4c6ef5", "#7c5cff", "#e64980", "#ffffff", "#8cc8ff", "#6b3e1b"
+  ];
+
+  // State
+  let frames = [emptyGrid()];
+  let frameMs = [0]; // 0 = auto from fps
+  let cur = 0;
+  let fps = 6;
+  let loop = true;
+  let tool = "brush";
+  let baseHex = "#00e5ff";
+  let colorBri = 100;
+  let recentColors = ["#00e5ff", "#ff2a4d", "#ffd43b", "#1fa84a", "#ffffff", "#ff922b", "#e64980", "#8cc8ff"];
+  let undoStack = [];
+  let redoStack = [];
+  let playing = false;
+  let playTimer = null;
+  let drawing = false;
+  let drawButton = 0;
+  let hover = null;
+
+  // DOM
+  const canvas = document.getElementById("matrixCanvas");
+  const ctx = canvas.getContext("2d");
+  const coordLabel = document.getElementById("coordLabel");
+  const baseColorEl = document.getElementById("baseColor");
+  const colorBriEl = document.getElementById("colorBri");
+  const briValEl = document.getElementById("briVal");
+  const colorPreviewEl = document.getElementById("colorPreview");
+  const presetSwatchesEl = document.getElementById("presetSwatches");
+  const recentSwatchesEl = document.getElementById("recentSwatches");
+  const framesStripEl = document.getElementById("framesStrip");
+  const frameStatusEl = document.getElementById("frameStatus");
+  const fpsSlider = document.getElementById("fpsSlider");
+  const fpsVal = document.getElementById("fpsVal");
+  const chkLoop = document.getElementById("chkLoop");
+  const chkCopyPrev = document.getElementById("chkCopyPrev");
+  const chkLedGlow = document.getElementById("chkLedGlow");
+  const chkGrid = document.getElementById("chkGrid");
+  const chkOnion = document.getElementById("chkOnion");
+  const frameMsEl = document.getElementById("frameMs");
+  const exportFormatEl = document.getElementById("exportFormat");
+  const jsonBox = document.getElementById("jsonBox");
+  const jsonBytes = document.getElementById("jsonBytes");
+  const jsonFrames = document.getElementById("jsonFrames");
+  const jsonColors = document.getElementById("jsonColors");
+  const btnPlay = document.getElementById("btnPlay");
+  const toastEl = document.getElementById("toast");
+  const promptIdeaEl = document.getElementById("promptIdea");
+  const promptFramesEl = document.getElementById("promptFrames");
+  const promptBoxEl = document.getElementById("promptBox");
+
+  function updatePrompt() {
+    const idea = (promptIdeaEl.value || "простая яркая анимация").trim();
+    const fc = Math.max(1, Math.min(32, Math.round(Number(promptFramesEl.value) || 8)));
+    promptBoxEl.value = [
+      `Сгенерируй плавную покадровую анимацию для светодиодной матрицы 16×16 (WLED) по описанию: «${idea}».`,
+      `Ответь ТОЛЬКО валидным JSON (двойные кавычки, без комментариев и лишнего текста вокруг).`,
+      ``,
+      `Формат (палитра + ASCII-сетка 16×16):`,
+      `{`,
+      `  "fps": ${fps},`,
+      `  "loop": ${loop ? "true" : "false"},`,
+      `  "palette": { "R": "#ff2a4d", "G": "#1fa84a", "Y": "#ffd43b", "W": "#ffffff" },`,
+      `  "frames": [`,
+      `    [`,
+      `      "................",`,
+      `      "... ровно 16 строк по ровно 16 символов в каждом кадре ..."`,
+      `    ]`,
+      `  ]`,
+      `}`,
+      ``,
+      `Правила:`,
+      `- Количество кадров: ${fc}.`,
+      `- Каждый кадр — массив ровно из 16 строк, в каждой строке ровно 16 символов.`,
+      `- Символ "." означает выключенный (чёрный) пиксель.`,
+      `- Любой другой символ (1 символ ASCII) обязан быть описан в "palette" в формате "#rrggbb" (24-битный RGB; яркость отдельного пикселя регулируется самим оттенком, например "#301010" вместо "#ff2a4d").`,
+      `- Не используй одинарные кавычки, висячие запятые и кириллицу в ключах палитры.`,
+      `- Учитывай, что анимация должна хорошо смотреться на яркой пиксельной матрице 16×16 (высокий контраст, чёткий силуэт, плавное движение между кадрами).`,
+    ].join("\n");
+  }
+
+  function emptyGrid() { return new Array(N).fill(""); }
+  function cloneGrid(g) { return g.slice(); }
+
+  function toast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add("show");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => toastEl.classList.remove("show"), 2000);
+  }
+
+  function hexToRgb(hex) {
+    let h = String(hex || "").replace("#", "").trim();
+    if (h.length === 3) h = h[0]+h[0]+h[1]+h[1]+h[2]+h[2];
+    if (h.length !== 6) return null;
+    const n = parseInt(h, 16);
+    if (Number.isNaN(n)) return null;
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  function rgbToHex(r, g, b) {
+    const c = v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0");
+    return "#" + c(r) + c(g) + c(b);
+  }
+
+  function effectiveColor() {
+    const rgb = hexToRgb(baseHex) || [0, 229, 255];
+    const k = colorBri / 100;
+    return rgbToHex(rgb[0] * k, rgb[1] * k, rgb[2] * k);
+  }
+
+  function pushUndo() {
+    undoStack.push(JSON.stringify({ frames, frameMs, cur }));
+    if (undoStack.length > 50) undoStack.shift();
+    redoStack = [];
+  }
+
+  function addRecent(hex) {
+    if (!hex) return;
+    recentColors = [hex, ...recentColors.filter(c => c !== hex)].slice(0, 8);
+    renderSwatches();
+  }
+
+  function updateColorUI() {
+    const col = effectiveColor();
+    briValEl.textContent = colorBri + "%";
+    colorPreviewEl.style.background = col;
+    colorPreviewEl.textContent = col;
+    const rgb = hexToRgb(col) || [0, 0, 0];
+    const luma = rgb[0]*0.299 + rgb[1]*0.587 + rgb[2]*0.114;
+    colorPreviewEl.style.color = luma > 155 ? "#091017" : "#ffffff";
+  }
+
+  function renderSwatches() {
+    const activeCol = effectiveColor().toLowerCase();
+    presetSwatchesEl.innerHTML = "";
+    for (const hex of PRESET_COLORS) {
+      const d = document.createElement("div");
+      d.className = "swatch" + (baseHex.toLowerCase() === hex.toLowerCase() ? " selected" : "");
+      d.style.background = hex;
+      d.title = hex;
+      d.onclick = () => {
+        baseHex = hex;
+        baseColorEl.value = hex;
+        updateColorUI();
+        renderSwatches();
+      };
+      presetSwatchesEl.appendChild(d);
+    }
+    recentSwatchesEl.innerHTML = "";
+    for (const hex of recentColors) {
+      const d = document.createElement("div");
+      d.className = "swatch" + (activeCol === hex.toLowerCase() ? " selected" : "");
+      d.style.background = hex;
+      d.title = hex;
+      d.onclick = () => {
+        baseHex = hex;
+        colorBri = 100;
+        baseColorEl.value = hex;
+        colorBriEl.value = "100";
+        updateColorUI();
+        renderSwatches();
+      };
+      recentSwatchesEl.appendChild(d);
+    }
+  }
+
+  function renderCanvas() {
+    const cw = canvas.width, ch = canvas.height;
+    const cell = cw / W;
+    const glow = chkLedGlow.checked;
+    const showGrid = chkGrid.checked;
+    const onion = chkOnion.checked && !playing && cur > 0 ? frames[cur - 1] : null;
+    const grid = frames[cur];
+
+    ctx.fillStyle = "#04060a";
+    ctx.fillRect(0, 0, cw, ch);
+
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const idx = y * W + x;
+        const hex = grid[idx];
+        const px = x * cell, py = y * cell;
+        const cx = px + cell / 2, cy = py + cell / 2;
+
+        if (showGrid) {
+          ctx.strokeStyle = "rgba(42,54,76,0.45)";
+          ctx.lineWidth = 1;
+          ctx.strokeRect(px + 0.5, py + 0.5, cell - 1, cell - 1);
+        }
+
+        if (hex) {
+          if (glow) {
+            const rgb = hexToRgb(hex) || [0,0,0];
+            const rad = cell * 0.42;
+            const g = ctx.createRadialGradient(cx, cy, rad * 0.12, cx, cy, rad * 1.18);
+            g.addColorStop(0, `rgba(${Math.min(255, rgb[0]+55)},${Math.min(255, rgb[1]+55)},${Math.min(255, rgb[2]+55)},1)`);
+            g.addColorStop(0.55, hex);
+            g.addColorStop(1, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0)`);
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(cx, cy, rad * 1.15, 0, Math.PI * 2);
+            ctx.fill();
+          } else {
+            ctx.fillStyle = hex;
+            ctx.fillRect(px + 1, py + 1, cell - 2, cell - 2);
+          }
+        } else {
+          if (onion && onion[idx]) {
+            ctx.save();
+            ctx.globalAlpha = 0.22;
+            ctx.fillStyle = onion[idx];
+            if (glow) {
+              ctx.beginPath();
+              ctx.arc(cx, cy, cell * 0.3, 0, Math.PI * 2);
+              ctx.fill();
+            } else {
+              ctx.fillRect(px + 3, py + 3, cell - 6, cell - 6);
+            }
+            ctx.restore();
+          } else if (glow) {
+            ctx.fillStyle = "rgba(255,255,255,0.035)";
+            ctx.beginPath();
+            ctx.arc(cx, cy, cell * 0.28, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      }
+    }
+
+    if (hover && !playing) {
+      ctx.strokeStyle = "rgba(255,255,255,0.65)";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(hover.x * cell + 1, hover.y * cell + 1, cell - 2, cell - 2);
+    }
+
+    frameStatusEl.textContent = `Кадр ${cur + 1} / ${frames.length}`;
+    frameMsEl.value = frameMs[cur] > 0 ? String(frameMs[cur]) : "";
+  }
+
+  function renderTimeline() {
+    framesStripEl.innerHTML = "";
+    frames.forEach((grid, i) => {
+      const tile = document.createElement("div");
+      tile.className = "frame-tile" + (i === cur ? " active" : "");
+      const tc = document.createElement("canvas");
+      tc.width = 16; tc.height = 16;
+      const tctx = tc.getContext("2d");
+      tctx.fillStyle = "#04060a";
+      tctx.fillRect(0, 0, 16, 16);
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          const hex = grid[y * 16 + x];
+          if (hex) { tctx.fillStyle = hex; tctx.fillRect(x, y, 1, 1); }
+        }
+      }
+      const label = document.createElement("div");
+      label.className = "frame-idx";
+      label.textContent = `#${i + 1}` + (frameMs[i] > 0 ? ` · ${frameMs[i]}мс` : "");
+
+      const btns = document.createElement("div");
+      btns.className = "frame-tile-btns";
+      const leftBtn = document.createElement("button");
+      leftBtn.textContent = "◀";
+      leftBtn.title = "Сдвинуть кадр влево";
+      leftBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (i === 0) return;
+        pushUndo();
+        [frames[i - 1], frames[i]] = [frames[i], frames[i - 1]];
+        [frameMs[i - 1], frameMs[i]] = [frameMs[i], frameMs[i - 1]];
+        cur = i - 1;
+        syncAll();
+      };
+      const rightBtn = document.createElement("button");
+      rightBtn.textContent = "▶";
+      rightBtn.title = "Сдвинуть кадр вправо";
+      rightBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (i === frames.length - 1) return;
+        pushUndo();
+        [frames[i + 1], frames[i]] = [frames[i], frames[i + 1]];
+        [frameMs[i + 1], frameMs[i]] = [frameMs[i], frameMs[i + 1]];
+        cur = i + 1;
+        syncAll();
+      };
+      const delBtn = document.createElement("button");
+      delBtn.textContent = "✕";
+      delBtn.title = "Удалить кадр";
+      delBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (frames.length <= 1) return;
+        pushUndo();
+        frames.splice(i, 1);
+        frameMs.splice(i, 1);
+        cur = Math.min(cur, frames.length - 1);
+        syncAll();
+      };
+      btns.append(leftBtn, rightBtn, delBtn);
+      tile.append(tc, label, btns);
+      tile.onclick = () => {
+        cur = i;
+        syncAll();
+      };
+      framesStripEl.appendChild(tile);
+    });
+  }
+
+  function buildExportDoc() {
+    const mode = exportFormatEl.value;
+    const colorSet = new Set();
+    for (const g of frames) for (const c of g) if (c) colorSet.add(c.toLowerCase());
+    if (mode === "sparse") {
+      const outFrames = frames.map((g, fi) => {
+        const p = [];
+        for (let y = 0; y < H; y++) {
+          for (let x = 0; x < W; x++) {
+            const c = g[y * W + x];
+            if (c) p.push([x, y, c]);
+          }
+        }
+        const f = { p };
+        if (frameMs[fi] > 0) f.ms = frameMs[fi];
+        return f;
+      });
+      return { doc: { fps, loop, frames: outFrames }, colors: colorSet.size };
+    }
+    const palette = {};
+    const rev = {};
+    let si = 0;
+    for (const hex of colorSet) {
+      const sym = SYMBOLS[si++] || "?";
+      palette[sym] = hex;
+      rev[hex] = sym;
+    }
+    const hasCustomMs = frameMs.some(m => m > 0);
+    const outFrames = frames.map((g, fi) => {
+      const rows = [];
+      for (let y = 0; y < H; y++) {
+        let s = "";
+        for (let x = 0; x < W; x++) {
+          const c = (g[y * W + x] || "").toLowerCase();
+          s += c ? (rev[c] || ".") : ".";
+        }
+        rows.push(s);
+      }
+      if (hasCustomMs && frameMs[fi] > 0) {
+        return { ms: frameMs[fi], rows };
+      }
+      return rows;
+    });
+    return { doc: { fps, loop, palette, frames: outFrames }, colors: colorSet.size };
+  }
+
+  function updateJson(minify = false) {
+    const { doc, colors } = buildExportDoc();
+    const txt = minify ? JSON.stringify(doc) : JSON.stringify(doc, null, 2);
+    jsonBox.value = txt;
+    const minLen = JSON.stringify(doc).length;
+    jsonBytes.textContent = `${minLen} Б`;
+    jsonFrames.textContent = `${frames.length} кадр.`;
+    jsonColors.textContent = `${colors} цв.`;
+  }
+
+  function saveLocal() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        frames, frameMs, cur, fps, loop,
+        copyPrev: chkCopyPrev.checked,
+        glow: chkLedGlow.checked,
+        grid: chkGrid.checked,
+        onion: chkOnion.checked,
+        recentColors,
+      }));
+    } catch {}
+  }
+
+  function loadLocal() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return false;
+      const d = JSON.parse(raw);
+      if (!Array.isArray(d.frames) || !d.frames.length) return false;
+      frames = d.frames.map(g => (Array.isArray(g) && g.length === N) ? g : emptyGrid());
+      frameMs = Array.isArray(d.frameMs) && d.frameMs.length === frames.length ? d.frameMs : frames.map(() => 0);
+      cur = Math.max(0, Math.min(frames.length - 1, d.cur || 0));
+      fps = Math.max(1, Math.min(20, d.fps || 6));
+      loop = d.loop !== false;
+      if (typeof d.copyPrev === "boolean") chkCopyPrev.checked = d.copyPrev;
+      if (typeof d.glow === "boolean") chkLedGlow.checked = d.glow;
+      if (typeof d.grid === "boolean") chkGrid.checked = d.grid;
+      if (typeof d.onion === "boolean") chkOnion.checked = d.onion;
+      if (Array.isArray(d.recentColors) && d.recentColors.length) recentColors = d.recentColors.slice(0, 8);
+      fpsSlider.value = String(fps);
+      fpsVal.textContent = String(fps);
+      chkLoop.checked = loop;
+      return true;
+    } catch { return false; }
+  }
+
+  function syncAll() {
+    renderCanvas();
+    renderTimeline();
+    updateJson(false);
+    saveLocal();
+  }
+
+  function canvasCell(ev) {
+    const rect = canvas.getBoundingClientRect();
+    const x = Math.floor((ev.clientX - rect.left) / rect.width * W);
+    const y = Math.floor((ev.clientY - rect.top) / rect.height * H);
+    if (x < 0 || x >= W || y < 0 || y >= H) return null;
+    return { x, y };
+  }
+
+  function floodFill(grid, sx, sy, newCol) {
+    const target = grid[sy * W + sx];
+    if (target === newCol) return;
+    const st = [[sx, sy]];
+    while (st.length) {
+      const [x, y] = st.pop();
+      if (x < 0 || x >= W || y < 0 || y >= H) continue;
+      const idx = y * W + x;
+      if (grid[idx] !== target) continue;
+      grid[idx] = newCol;
+      st.push([x+1,y],[x-1,y],[x,y+1],[x,y-1]);
+    }
+  }
+
+  function applyToolAt(pt, forceErase = false) {
+    if (!pt) return;
+    const idx = pt.y * W + pt.x;
+    const g = frames[cur];
+    if (forceErase || tool === "eraser") {
+      g[idx] = "";
+    } else if (tool === "brush") {
+      const col = effectiveColor();
+      g[idx] = col;
+      addRecent(col);
+    } else if (tool === "fill") {
+      const col = effectiveColor();
+      floodFill(g, pt.x, pt.y, col);
+      addRecent(col);
+    } else if (tool === "pick") {
+      const c = g[idx];
+      if (c) {
+        baseHex = c;
+        colorBri = 100;
+        baseColorEl.value = c;
+        colorBriEl.value = "100";
+        updateColorUI();
+        renderSwatches();
+        setTool("brush");
+        toast(`Взят цвет ${c}`);
+      }
+      return;
+    }
+    renderCanvas();
+    renderTimeline();
+    updateJson(false);
+    saveLocal();
+  }
+
+  function setTool(t) {
+    tool = t;
+    document.querySelectorAll(".tool").forEach(b => b.classList.toggle("active", b.dataset.tool === t));
+  }
+
+  function stopPlay() {
+    playing = false;
+    clearTimeout(playTimer);
+    playTimer = null;
+    btnPlay.textContent = "▶ Пуск";
+    renderCanvas();
+  }
+
+  function stepPlay() {
+    if (!playing) return;
+    const delay = frameMs[cur] > 0 ? frameMs[cur] : Math.round(1000 / fps);
+    playTimer = setTimeout(() => {
+      if (!playing) return;
+      if (cur + 1 < frames.length) {
+        cur++;
+      } else if (loop) {
+        cur = 0;
+      } else {
+        stopPlay();
+        return;
+      }
+      renderCanvas();
+      renderTimeline();
+      stepPlay();
+    }, delay);
+  }
+
+  function togglePlay() {
+    if (playing) { stopPlay(); return; }
+    playing = true;
+    btnPlay.textContent = "⏸ Стоп";
+    stepPlay();
+  }
+
+  function shiftFrame(dx, dy) {
+    pushUndo();
+    const src = frames[cur];
+    const dst = emptyGrid();
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const nx = (x + dx + W) % W;
+        const ny = (y + dy + H) % H;
+        dst[ny * W + nx] = src[y * W + x];
+      }
+    }
+    frames[cur] = dst;
+    syncAll();
+  }
+
+  function importJsonString(raw) {
+    let doc;
+    try { doc = JSON.parse(raw); } catch (e) { toast("Ошибка JSON: " + e.message); return false; }
+    if (!doc || typeof doc !== "object") { toast("Неверный JSON"); return false; }
+    const pal = doc.palette && typeof doc.palette === "object" ? doc.palette : {};
+    const srcFrames = Array.isArray(doc.frames) && doc.frames.length ? doc.frames : (doc.rows || doc.p ? [doc] : []);
+    if (!srcFrames.length) { toast("В JSON нет frames"); return false; }
+    const parsed = [];
+    const parsedMs = [];
+    for (const fr of srcFrames) {
+      const g = emptyGrid();
+      let ms = 0;
+      if (fr && typeof fr === "object" && !Array.isArray(fr)) {
+        if (Number(fr.ms) > 0) ms = Math.round(Number(fr.ms));
+        if (Array.isArray(fr.rows)) {
+          for (let y = 0; y < Math.min(H, fr.rows.length); y++) {
+            const s = String(fr.rows[y] || "");
+            for (let x = 0; x < Math.min(W, s.length); x++) {
+              const ch = s[x];
+              if (pal[ch]) g[y * W + x] = pal[ch].toLowerCase();
+            }
+          }
+        } else if (Array.isArray(fr.p)) {
+          for (const item of fr.p) {
+            if (!Array.isArray(item)) continue;
+            const x = Number(item[0]), y = Number(item[1]);
+            if (x >= 0 && x < W && y >= 0 && y < H) {
+              if (typeof item[2] === "string") g[Math.floor(y)*W+Math.floor(x)] = item[2].toLowerCase();
+              else if (item.length >= 5) g[Math.floor(y)*W+Math.floor(x)] = rgbToHex(item[2], item[3], item[4]);
+            }
+          }
+        } else if (Array.isArray(fr.px)) {
+          for (let i = 0; i < Math.min(N, fr.px.length); i++) {
+            if (typeof fr.px[i] === "string" && fr.px[i].startsWith("#")) g[i] = fr.px[i].toLowerCase();
+          }
+        }
+      } else if (Array.isArray(fr)) {
+        if (fr.length === H && typeof fr[0] === "string") {
+          for (let y = 0; y < H; y++) {
+            const s = String(fr[y] || "");
+            for (let x = 0; x < Math.min(W, s.length); x++) {
+              const ch = s[x];
+              if (pal[ch]) g[y * W + x] = pal[ch].toLowerCase();
+            }
+          }
+        } else if (fr.length === N) {
+          for (let i = 0; i < N; i++) {
+            if (typeof fr[i] === "string" && fr[i].startsWith("#")) g[i] = fr[i].toLowerCase();
+          }
+        }
+      }
+      parsed.push(g);
+      parsedMs.push(ms);
+    }
+    pushUndo();
+    frames = parsed;
+    frameMs = parsedMs;
+    cur = 0;
+    if (Number(doc.fps) >= 1 && Number(doc.fps) <= 20) {
+      fps = Math.round(Number(doc.fps));
+      fpsSlider.value = String(fps);
+      fpsVal.textContent = String(fps);
+    }
+    if (typeof doc.loop === "boolean") {
+      loop = doc.loop;
+      chkLoop.checked = loop;
+    }
+    syncAll();
+    updatePrompt();
+    toast(`Загружено кадров: ${frames.length}`);
+    return true;
+  }
+
+  // Built-in presets
+  function makeSnow() {
+    const flakes = [[1,0,"W"],[6,2,"S"],[11,4,"W"],[3,7,"S"],[9,9,"W"],[14,1,"S"],[5,11,"W"],[13,12,"S"],[0,5,"S"],[8,6,"W"],[15,8,"W"],[4,13,"S"],[12,3,"W"],[2,10,"W"],[7,13,"S"],[10,0,"S"]];
+    const pal = { W:"#ffffff", S:"#6fa8dc", G:"#bfe3ff" };
+    const frs = [];
+    for (let f = 0; f < 16; f++) {
+      const grid = Array.from({length:16}, () => Array(16).fill("."));
+      for (let x = 0; x < 16; x++) {
+        grid[15][x] = "G";
+        if ([1,2,3,7,8,9,13,14].includes(x)) grid[14][x] = "S";
+      }
+      flakes.forEach(([bx,by,ch], i) => {
+        const y = (by + f) % 14;
+        const drift = ((f+i)%6===1||(f+i)%6===2) ? 1 : (((f+i)%6===4||(f+i)%6===5) ? -1 : 0);
+        grid[y][(bx + drift + 16) % 16] = ch;
+      });
+      frs.push(grid.map(r => r.join("")));
+    }
+    return { fps: 6, loop: true, palette: pal, frames: frs };
+  }
+
+  function makeTree() {
+    const base = [
+      ".......Y........","......YYY.......",".......G........","......LGL.......",
+      ".....LGGGL......","......GGG.......",".....LGGGL......","....LGGGGGL.....",
+      "...LGGGGGGGL....",".....LGGGL......","....LGGGGGL.....","...LGGGGGGGL....",
+      "..LGGGGGGGGGL...","......TTT.......","......TTT.......","SSSSSSSSSSSSSSSS"
+    ];
+    const lights = [
+      [6,3,"R",0],[8,3,"B",3],[5,4,"Y",2],[9,4,"P",6],[7,4,"W",4],[6,6,"B",1],[8,6,"R",5],
+      [4,7,"Y",7],[7,7,"P",0],[10,7,"B",4],[3,8,"R",3],[6,8,"W",6],[8,8,"Y",2],[11,8,"P",1],
+      [5,10,"B",5],[9,10,"R",2],[7,10,"Y",4],[3,11,"P",0],[6,11,"R",6],[8,11,"W",3],[11,11,"Y",7],
+      [2,12,"Y",1],[5,12,"W",5],[7,12,"B",2],[9,12,"P",4],[12,12,"R",6]
+    ];
+    const pal = { G:"#0f6b2f", L:"#1fa84a", T:"#6b3e1b", S:"#8cc8ff", Y:"#ffd43b", O:"#ff922b", R:"#ff2a4d", B:"#22d3ee", P:"#e64980", W:"#ffffff" };
+    const frs = [];
+    for (let f = 0; f < 16; f++) {
+      const g = base.map(r => r.split(""));
+      if (f%4===0) { g[0][7]="W"; g[1][6]="O"; g[1][8]="O"; }
+      else if (f%4===2) { g[1][7]="W"; }
+      const sp = [[2,2],[13,3],[1,6],[14,7],[12,1],[3,1]][f%6];
+      if (f%2===0) g[sp[1]][sp[0]]="S";
+      for (const [x,y,col,ph] of lights) {
+        const st = (f+ph)%8;
+        if (st===0) g[y][x]="W";
+        else if (st<=4) g[y][x]=col;
+        else if (st===5) g[y][x]=(col==="Y"||col==="R")?"O":col;
+      }
+      frs.push(g.map(r => r.join("")));
+    }
+    return { fps: 5, loop: true, palette: pal, frames: frs };
+  }
+
+  function makeHeart() {
+    const big = [
+      "................","..RRRR....RRRR..",".RRRRRR..RRRRRR.","RRRRRRRRRRRRRRRR",
+      "RRRRWRRRRRRRRRRR","RRRRRRRRRRRRRRRR","RRRRRRRRRRRRRRRR",".RRRRRRRRRRRRRR.",
+      "..RRRRRRRRRRRR..","...RRRRRRRRRR...","....RRRRRRRR....",".....RRRRRR.....",
+      "......RRRR......",".......RR.......","................","................"
+    ];
+    const small = [
+      "................","................","...RR......RR...","..RRRR....RRRR..",
+      ".RRRRRR..RRRRRR.",".RRRWRRRRRRRRRR.","..RRRRRRRRRRRR..","...RRRRRRRRRR...",
+      "....RRRRRRRR....",".....RRRRRR.....","......RRRR......",".......RR.......",
+      "................","................","................","................"
+    ];
+    return { fps: 4, loop: true, palette: { R:"#ff2a4d", W:"#ffd6e0" }, frames: [small, big, small, small] };
+  }
+
+  function makeSmile() {
+    const a = [
+      "................","................","...CC......CC...","..CCCC....CCCC..",
+      "..C..C....C..C..","................","................",".P............P.",
+      "................","...Y........Y...","....Y......Y....",".....YYYYYY.....",
+      "................","................","................","................"
+    ];
+    const b = [
+      "................","................","................","...CC......CC...",
+      "..C..C....C..C..","................","................",".P............P.",
+      "................","..Y..........Y..","...Y........Y...","....YYYYYYYY....",
+      "................","................","................","................"
+    ];
+    return { fps: 3, loop: true, palette: { C:"#2ee6a6", P:"#ff5a82", Y:"#ffd43b" }, frames: [a, a, b] };
+  }
+
+  // Events
+  canvas.addEventListener("contextmenu", e => e.preventDefault());
+  canvas.addEventListener("pointerdown", e => {
+    if (playing) stopPlay();
+    drawing = true;
+    drawButton = e.button;
+    canvas.setPointerCapture(e.pointerId);
+    pushUndo();
+    applyToolAt(canvasCell(e), e.button === 2);
+  });
+  canvas.addEventListener("pointermove", e => {
+    const pt = canvasCell(e);
+    hover = pt;
+    coordLabel.textContent = pt ? `x:${pt.x} y:${pt.y}` : "x:– y:–";
+    if (drawing && pt && (tool === "brush" || tool === "eraser" || drawButton === 2)) {
+      applyToolAt(pt, drawButton === 2);
+    } else {
+      renderCanvas();
+    }
+  });
+  canvas.addEventListener("pointerup", () => { drawing = false; });
+  canvas.addEventListener("pointerleave", () => { hover = null; coordLabel.textContent = "x:– y:–"; renderCanvas(); });
+
+  document.querySelectorAll(".tool").forEach(b => b.onclick = () => setTool(b.dataset.tool));
+  baseColorEl.oninput = () => { baseHex = baseColorEl.value; updateColorUI(); renderSwatches(); };
+  colorBriEl.oninput = () => { colorBri = Number(colorBriEl.value); updateColorUI(); renderSwatches(); };
+
+  document.getElementById("btnShiftUp").onclick = () => shiftFrame(0, -1);
+  document.getElementById("btnShiftDown").onclick = () => shiftFrame(0, 1);
+  document.getElementById("btnShiftLeft").onclick = () => shiftFrame(-1, 0);
+  document.getElementById("btnShiftRight").onclick = () => shiftFrame(1, 0);
+  document.getElementById("btnMirrorH").onclick = () => {
+    pushUndo();
+    const s = frames[cur], d = emptyGrid();
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) d[y*W + (W-1-x)] = s[y*W + x];
+    frames[cur] = d; syncAll();
+  };
+  document.getElementById("btnFlipV").onclick = () => {
+    pushUndo();
+    const s = frames[cur], d = emptyGrid();
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) d[(H-1-y)*W + x] = s[y*W + x];
+    frames[cur] = d; syncAll();
+  };
+  document.getElementById("btnClearFrame").onclick = () => {
+    pushUndo(); frames[cur] = emptyGrid(); syncAll();
+  };
+
+  document.getElementById("btnAddFrame").onclick = () => {
+    pushUndo();
+    const next = chkCopyPrev.checked ? cloneGrid(frames[cur]) : emptyGrid();
+    frames.splice(cur + 1, 0, next);
+    frameMs.splice(cur + 1, 0, 0);
+    cur++;
+    syncAll();
+  };
+  document.getElementById("btnDupFrame").onclick = () => {
+    pushUndo();
+    frames.splice(cur + 1, 0, cloneGrid(frames[cur]));
+    frameMs.splice(cur + 1, 0, frameMs[cur]);
+    cur++;
+    syncAll();
+  };
+  document.getElementById("btnNewEmpty").onclick = () => {
+    pushUndo();
+    frames = [emptyGrid()];
+    frameMs = [0];
+    cur = 0;
+    syncAll();
+    toast("Проект очищен");
+  };
+
+  btnPlay.onclick = togglePlay;
+  fpsSlider.oninput = () => { fps = Number(fpsSlider.value); fpsVal.textContent = String(fps); updateJson(false); updatePrompt(); saveLocal(); };
+  chkLoop.onchange = () => { loop = chkLoop.checked; updateJson(false); updatePrompt(); saveLocal(); };
+  promptIdeaEl.oninput = updatePrompt;
+  promptFramesEl.oninput = updatePrompt;
+  document.getElementById("btnCopyPrompt").onclick = async () => {
+    updatePrompt();
+    try { await navigator.clipboard.writeText(promptBoxEl.value); toast("Промпт скопирован"); }
+    catch { promptBoxEl.select(); document.execCommand("copy"); toast("Промпт скопирован"); }
+  };
+  chkLedGlow.onchange = () => { renderCanvas(); saveLocal(); };
+  chkGrid.onchange = () => { renderCanvas(); saveLocal(); };
+  chkOnion.onchange = () => { renderCanvas(); saveLocal(); };
+  chkCopyPrev.onchange = () => saveLocal();
+  exportFormatEl.onchange = () => updateJson(false);
+  frameMsEl.onchange = () => {
+    const v = Math.max(0, Math.min(60000, Math.round(Number(frameMsEl.value) || 0)));
+    frameMs[cur] = v;
+    syncAll();
+  };
+
+  document.getElementById("btnUndo").onclick = () => {
+    if (!undoStack.length) return;
+    redoStack.push(JSON.stringify({ frames, frameMs, cur }));
+    const s = JSON.parse(undoStack.pop());
+    frames = s.frames; frameMs = s.frameMs; cur = Math.min(s.cur, frames.length - 1);
+    syncAll();
+  };
+  document.getElementById("btnRedo").onclick = () => {
+    if (!redoStack.length) return;
+    undoStack.push(JSON.stringify({ frames, frameMs, cur }));
+    const s = JSON.parse(redoStack.pop());
+    frames = s.frames; frameMs = s.frameMs; cur = Math.min(s.cur, frames.length - 1);
+    syncAll();
+  };
+
+  document.getElementById("btnCopyJson").onclick = async () => {
+    const { doc } = buildExportDoc();
+    const txt = JSON.stringify(doc);
+    try { await navigator.clipboard.writeText(txt); toast(`Скопирован JSON (${txt.length} Б)`); }
+    catch { jsonBox.select(); document.execCommand("copy"); toast("Скопировано из поля"); }
+  };
+  document.getElementById("btnMinify").onclick = () => { updateJson(true); toast("JSON сжат в одну строку"); };
+  document.getElementById("btnApplyJson").onclick = () => importJsonString(jsonBox.value);
+  document.getElementById("btnDownload").onclick = () => {
+    const { doc } = buildExportDoc();
+    const blob = new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "matrix_16x16.json";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+  document.getElementById("btnImportFile").onclick = () => document.getElementById("fileInput").click();
+  document.getElementById("fileInput").onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    importJsonString(await f.text());
+    e.target.value = "";
+  };
+  document.getElementById("presetSelect").onchange = (e) => {
+    const v = e.target.value;
+    e.target.value = "";
+    if (!v) return;
+    const map = { snow: makeSnow, tree: makeTree, heart: makeHeart, smile: makeSmile };
+    if (map[v]) importJsonString(JSON.stringify(map[v]()));
+  };
+
+  window.addEventListener("keydown", e => {
+    if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT") return;
+    const k = e.key.toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && k === "z") { e.preventDefault(); document.getElementById("btnUndo").click(); }
+    else if ((e.ctrlKey || e.metaKey) && k === "y") { e.preventDefault(); document.getElementById("btnRedo").click(); }
+    else if (k === "b") setTool("brush");
+    else if (k === "e") setTool("eraser");
+    else if (k === "g") setTool("fill");
+    else if (k === "i") setTool("pick");
+    else if (k === " ") { e.preventDefault(); togglePlay(); }
+    else if (k === "arrowleft" && cur > 0) { cur--; syncAll(); }
+    else if (k === "arrowright" && cur < frames.length - 1) { cur++; syncAll(); }
+  });
+
+  // Boot
+  updateColorUI();
+  renderSwatches();
+  updatePrompt();
+  if (!loadLocal()) {
+    importJsonString(JSON.stringify(makeTree()));
+  } else {
+    syncAll();
+  }
+})();
+</script>
+</body>
+</html>
