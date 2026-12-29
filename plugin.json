@@ -1,8 +1,8 @@
 {
   "id": "wled",
   "name": "WLED",
-  "version": "0.2.1",
-  "description": "Управление лентами WLED (питание, яркость, цвет, 180+ эффектов, палитры, пресеты, таймер сна), светомузыка и матрица 16×16 (эмоции, диалог, лампы) по UDP DRGB/DNRGB.",
+  "version": "0.2.2",
+  "description": "Управление лентами WLED (питание, сегменты, белые/CCT-каналы, яркость, цвет, 180+ эффектов, палитры, пресеты, таймер сна), светомузыка и матрица 16×16 (эмоции, диалог, лампы) по UDP DRGB/DNRGB.",
   "author": "Shexovtsoff",
   "homepage": "https://github.com/Shexovtsoff/yajarvis-plugin-wled",
   "kind": "lua",

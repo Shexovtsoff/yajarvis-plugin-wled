@@ -186,7 +186,8 @@ local state = {
   last_palette_override = nil,
   last_sens_override = nil,
   -- Cached device info
-  targets = {},     -- array of { name, host, http_port, udp_port, led_count }
+  targets = {},     -- array of { name, host, http_port, udp_port, led_count, segments }
+  active_seg_id = nil, -- optional segment id when targeting one WLED segment
   effects = {},     -- array of { id (0-based), name, norm }
   palettes = {},    -- array of { id (0-based), name, norm }
   presets = {},     -- array of numeric preset ids
@@ -606,6 +607,34 @@ local function load_cache()
   end
 end
 
+local function parse_segments(seg_arr)
+  local out = {}
+  if type(seg_arr) ~= "table" then return out end
+  for i = 1, #seg_arr do
+    local s = seg_arr[i]
+    if type(s) == "table" and tonumber(s.id) ~= nil then
+      local start_i = tonumber(s.start) or 0
+      local stop_i = tonumber(s.stop) or 0
+      local len = tonumber(s.len) or math.max(0, stop_i - start_i)
+      if len > 0 or stop_i > start_i or i == 1 then
+        out[#out + 1] = {
+          id = math.floor(tonumber(s.id)),
+          name = trim(tostring(s.n or "")),
+          on = s.on == true,
+          bri = tonumber(s.bri) or 255,
+          start = start_i,
+          stop = stop_i,
+          len = len,
+          fx = tonumber(s.fx) or 0,
+          cct = tonumber(s.cct),
+        }
+      end
+    end
+  end
+  table.sort(out, function(a, b) return a.id < b.id end)
+  return out
+end
+
 local function sync_wled_info()
   if #state.targets == 0 then
     state.online_ok = false
@@ -631,6 +660,14 @@ local function sync_wled_info()
       if i == 1 then
         state.wled_info = info
         main_all = resp
+        if type(resp.state) == "table" then
+          t.segments = parse_segments(resp.state.seg)
+        end
+      else
+        local st_resp = http_json(base_url(t) .. "/json/state", "GET", nil, 2500)
+        if type(st_resp) == "table" then
+          t.segments = parse_segments(st_resp.seg)
+        end
       end
     else
       last_err = err
@@ -770,6 +807,70 @@ local function find_target_in_text(norm_text)
   return nil
 end
 
+local function find_segment(target, query)
+  local segs = target and target.segments or nil
+  if type(segs) ~= "table" or #segs == 0 then
+    if target then
+      sync_wled_info()
+      segs = target.segments
+    end
+  end
+  if query == nil then return nil end
+  local qnum = tonumber(query)
+  if qnum ~= nil then
+    local qid = math.floor(qnum)
+    if type(segs) == "table" then
+      for i = 1, #segs do
+        if segs[i].id == qid then return segs[i] end
+      end
+    end
+    if qid >= 0 and qid <= 31 then
+      return { id = qid, name = "" }
+    end
+    return nil
+  end
+  local q = jarvis.norm(tostring(query or ""))
+  if q == "" then return nil end
+  local num_in = q:match("^сегмент%s*(%d+)$") or q:match("^seg%s*(%d+)$") or q:match("^канал%s*(%d+)$")
+  if num_in then
+    return find_segment(target, tonumber(num_in))
+  end
+  if type(segs) == "table" then
+    for i = 1, #segs do
+      local sn = jarvis.norm(segs[i].name or "")
+      if sn ~= "" and sn == q then return segs[i] end
+    end
+    for i = 1, #segs do
+      local sn = jarvis.norm(segs[i].name or "")
+      if #sn >= 2 and (q:find(sn, 1, true) or sn:find(q, 1, true)) then return segs[i] end
+    end
+  end
+  return nil
+end
+
+local function find_segment_in_text(target, norm_text)
+  local num = norm_text:match("сегмент[ауе]?%s+(%d+)") or norm_text:match("канал[ауе]?%s+(%d+)")
+  if num then
+    local id = tonumber(num)
+    if id and id >= 0 and id <= 31 then
+      local found = target and find_segment(target, id)
+      return found or { id = math.floor(id), name = "" }
+    end
+  end
+  local segs = target and target.segments
+  if type(segs) == "table" and #segs > 1 then
+    local best, best_len = nil, 0
+    for i = 1, #segs do
+      local sn = jarvis.norm(segs[i].name or "")
+      if #sn >= 3 and norm_text:find(sn, 1, true) and #sn > best_len then
+        best, best_len = segs[i], #sn
+      end
+    end
+    return best
+  end
+  return nil
+end
+
 local function with_target(target, fn)
   local prev = state.active_targets
   if target then
@@ -783,10 +884,36 @@ local function with_target(target, fn)
   return res
 end
 
+local function with_target_and_seg(target, seg_id, fn)
+  local prev_t = state.active_targets
+  local prev_s = state.active_seg_id
+  state.active_targets = target and { target } or nil
+  state.active_seg_id = seg_id
+  local ok, res = pcall(fn)
+  state.active_targets = prev_t
+  state.active_seg_id = prev_s
+  if not ok then error(res) end
+  return res
+end
+
+local function seg_id_prefix()
+  if state.active_seg_id ~= nil then
+    return '"id":' .. tostring(math.floor(state.active_seg_id)) .. ','
+  end
+  return ""
+end
+
 local function set_power(on)
-  local body = string.format('{"on":%s,"tt":%d,"v":true}', on and "true" or "false", math.floor(cfg_num("transition", 7, 0, 30)))
+  local tt = math.floor(cfg_num("transition", 7, 0, 30))
+  local body
+  if state.active_seg_id ~= nil then
+    -- Keep master on when toggling a single segment so other strips stay untouched
+    body = string.format('{"on":true,"tt":%d,"seg":[{"id":%d,"on":%s}],"v":true}', tt, math.floor(state.active_seg_id), on and "true" or "false")
+  else
+    body = string.format('{"on":%s,"tt":%d,"v":true}', on and "true" or "false", tt)
+  end
   local ok, err = post_state_all(body)
-  if ok and state.wled_state then state.wled_state.on = on end
+  if ok and state.active_seg_id == nil and state.wled_state then state.wled_state.on = on end
   update_status()
   return ok, err
 end
@@ -794,9 +921,15 @@ end
 local function set_brightness_pct(pct)
   pct = clamp(math.floor(pct + 0.5), 1, 100)
   local bri = clamp(math.floor(pct * 255 / 100 + 0.5), 1, 255)
-  local body = string.format('{"on":true,"bri":%d,"tt":%d,"v":true}', bri, math.floor(cfg_num("transition", 7, 0, 30)))
+  local tt = math.floor(cfg_num("transition", 7, 0, 30))
+  local body
+  if state.active_seg_id ~= nil then
+    body = string.format('{"on":true,"tt":%d,"seg":[{"id":%d,"on":true,"bri":%d}],"v":true}', tt, math.floor(state.active_seg_id), bri)
+  else
+    body = string.format('{"on":true,"bri":%d,"tt":%d,"v":true}', bri, tt)
+  end
   local ok, err = post_state_all(body)
-  if ok then
+  if ok and state.active_seg_id == nil then
     if not state.wled_state then state.wled_state = {} end
     state.wled_state.on = true
     state.wled_state.bri = bri
@@ -805,18 +938,67 @@ local function set_brightness_pct(pct)
   return ok, err, pct
 end
 
-local function set_color_rgb(r, g, b, bri_pct)
+local function set_color_rgb(r, g, b, bri_pct, w_val, cct_pct)
   r = clamp(math.floor(r + 0.5), 0, 255)
   g = clamp(math.floor(g + 0.5), 0, 255)
   b = clamp(math.floor(b + 0.5), 0, 255)
+  local seg_fields = {}
+  if state.active_seg_id ~= nil then
+    seg_fields[#seg_fields + 1] = '"id":' .. tostring(math.floor(state.active_seg_id))
+    seg_fields[#seg_fields + 1] = '"on":true'
+  end
   local extra = ""
   if bri_pct then
     local bri = clamp(math.floor(bri_pct * 255 / 100 + 0.5), 1, 255)
-    extra = ',"bri":' .. tostring(bri)
+    if state.active_seg_id ~= nil then
+      seg_fields[#seg_fields + 1] = '"bri":' .. tostring(bri)
+    else
+      extra = ',"bri":' .. tostring(bri)
+    end
+  end
+  if w_val ~= nil then
+    local w = clamp(math.floor(w_val + 0.5), 0, 255)
+    seg_fields[#seg_fields + 1] = string.format('"col":[[%d,%d,%d,%d]]', r, g, b, w)
+  else
+    seg_fields[#seg_fields + 1] = string.format('"col":[[%d,%d,%d]]', r, g, b)
+  end
+  if cct_pct ~= nil then
+    local cct = clamp(math.floor(cct_pct * 255 / 100 + 0.5), 0, 255)
+    seg_fields[#seg_fields + 1] = '"cct":' .. tostring(cct)
+  end
+  seg_fields[#seg_fields + 1] = '"fx":0'
+  local body = string.format(
+    '{"on":true%s,"tt":%d,"seg":[{%s}],"v":true}',
+    extra, math.floor(cfg_num("transition", 7, 0, 30)), table.concat(seg_fields, ",")
+  )
+  local ok, err = post_state_all(body)
+  update_status()
+  return ok, err
+end
+
+local function set_white_cct(white_pct, cct_pct, bri_pct)
+  local seg_fields = {}
+  if state.active_seg_id ~= nil then
+    seg_fields[#seg_fields + 1] = '"id":' .. tostring(math.floor(state.active_seg_id))
+  end
+  seg_fields[#seg_fields + 1] = '"on":true'
+  if bri_pct ~= nil then
+    local bri = clamp(math.floor(bri_pct * 255 / 100 + 0.5), 1, 255)
+    seg_fields[#seg_fields + 1] = '"bri":' .. tostring(bri)
+  end
+  if white_pct ~= nil then
+    local w = clamp(math.floor(white_pct * 255 / 100 + 0.5), 0, 255)
+    seg_fields[#seg_fields + 1] = string.format('"col":[[0,0,0,%d]]', w)
+    seg_fields[#seg_fields + 1] = '"fx":0'
+  end
+  if cct_pct ~= nil then
+    local cct = clamp(math.floor(cct_pct * 255 / 100 + 0.5), 0, 255)
+    seg_fields[#seg_fields + 1] = '"cct":' .. tostring(cct)
   end
   local body = string.format(
-    '{"on":true%s,"tt":%d,"seg":[{"col":[[%d,%d,%d]],"fx":0}],"v":true}',
-    extra, math.floor(cfg_num("transition", 7, 0, 30)), r, g, b
+    '{"on":true,"tt":%d,"seg":[{%s}],"v":true}',
+    math.floor(cfg_num("transition", 7, 0, 30)),
+    table.concat(seg_fields, ",")
   )
   local ok, err = post_state_all(body)
   update_status()
@@ -824,7 +1006,12 @@ local function set_color_rgb(r, g, b, bri_pct)
 end
 
 local function set_effect(fx_id, pal_id, sx, ix)
-  local seg = { '"fx":' .. tostring(math.floor(fx_id)) }
+  local seg = {}
+  if state.active_seg_id ~= nil then
+    seg[#seg + 1] = '"id":' .. tostring(math.floor(state.active_seg_id))
+    seg[#seg + 1] = '"on":true'
+  end
+  seg[#seg + 1] = '"fx":' .. tostring(math.floor(fx_id))
   if pal_id ~= nil then seg[#seg + 1] = '"pal":' .. tostring(math.floor(pal_id)) end
   if sx ~= nil then seg[#seg + 1] = '"sx":' .. tostring(clamp(math.floor(sx), 0, 255)) end
   if ix ~= nil then seg[#seg + 1] = '"ix":' .. tostring(clamp(math.floor(ix), 0, 255)) end
@@ -840,8 +1027,9 @@ end
 
 local function set_palette(pal_id)
   local body = string.format(
-    '{"on":true,"tt":%d,"seg":[{"pal":%d}],"v":true}',
+    '{"on":true,"tt":%d,"seg":[{%s"pal":%d}],"v":true}',
     math.floor(cfg_num("transition", 7, 0, 30)),
+    seg_id_prefix(),
     math.floor(pal_id)
   )
   return post_state_all(body)
@@ -860,6 +1048,70 @@ local function set_nightlight(minutes)
   end
   minutes = clamp(math.floor(minutes), 1, 255)
   return post_state_all(string.format('{"on":true,"nl":{"on":true,"dur":%d,"mode":1,"tbri":0}}', minutes))
+end
+
+-- WLED MultiRelay Usermod control (0-based relay index) + native master power fallback note
+local function set_relay(relay_idx, mode)
+  local idx = clamp(math.floor(tonumber(relay_idx) or 0), 0, 15)
+  if mode == "status" then
+    local target = (state.active_targets and state.active_targets[1]) or state.targets[1]
+    if not target then return false, "Контроллер WLED не настроен", nil end
+    local ok, res = pcall(jarvis.fetch, base_url(target) .. "/relays", { timeout_ms = 2500 })
+    if not ok then
+      return false, tostring(res or "ошибка fetch"):gsub("%s*stack traceback:.*", ""), nil
+    end
+    if type(res) ~= "table" or not ((res.ok == true) or (tonumber(res.status) and tonumber(res.status) >= 200 and tonumber(res.status) < 300)) then
+      return false, "HTTP " .. tostring(type(res) == "table" and res.status or "?") .. " (нужен MultiRelay Usermod в WLED)", nil
+    end
+    return true, nil, tostring(res.body or "")
+  elseif mode == "toggle" then
+    local target = (state.active_targets and state.active_targets[1]) or state.targets[1]
+    if not target then return false, "Контроллер WLED не настроен", nil end
+    local seq = {}
+    for i = 0, idx do
+      seq[#seq + 1] = (i == idx) and "1" or "0"
+    end
+    local url = base_url(target) .. "/relays?toggle=" .. table.concat(seq, ",")
+    local ok, res = pcall(jarvis.fetch, url, { timeout_ms = 2500 })
+    if not ok then
+      return false, tostring(res or "ошибка fetch"):gsub("%s*stack traceback:.*", ""), nil
+    end
+    if type(res) ~= "table" or not ((res.ok == true) or (tonumber(res.status) and tonumber(res.status) >= 200 and tonumber(res.status) < 300)) then
+      return false, "HTTP " .. tostring(type(res) == "table" and res.status or "?") .. " (нужен MultiRelay Usermod в WLED)", nil
+    end
+    return true, nil, tostring(res.body or "")
+  else
+    local on = mode == "on"
+    local body = string.format('{"MultiRelay":{"relay":%d,"on":%s}}', idx, on and "true" or "false")
+    local ok, err = post_state_all(body)
+    return ok, err, nil
+  end
+end
+
+local function handle_relay_command(t)
+  if not t:find("реле", 1, true) then return nil end
+  local only = find_target_in_text(t)
+  return with_target(only, function()
+    if t:find("статус", 1, true) or t:find("состояни", 1, true) then
+      local ok, err, body = set_relay(0, "status")
+      return ok and ("Статус реле WLED: " .. (body ~= "" and body or "ок")) or ("Ошибка реле: " .. tostring(err))
+    end
+    local num = extract_number(t)
+    -- In Russian voice commands "реле 1" maps to 0-based index 0; "реле 0" stays 0
+    local idx = num and math.max(0, num >= 1 and (num - 1) or 0) or 0
+    local label = tostring(idx + 1)
+    if t:find("переключ", 1, true) then
+      local ok, err = set_relay(idx, "toggle")
+      return ok and ("Реле " .. label .. " переключено") or ("Ошибка реле: " .. tostring(err))
+    elseif t:find("выключ", 1, true) or t:find("отключ", 1, true) then
+      local ok, err = set_relay(idx, "off")
+      return ok and ("Реле " .. label .. " выключено") or ("Ошибка реле: " .. tostring(err))
+    elseif t:find("включ", 1, true) then
+      local ok, err = set_relay(idx, "on")
+      return ok and ("Реле " .. label .. " включено") or ("Ошибка реле: " .. tostring(err))
+    end
+    return nil
+  end)
 end
 
 local function find_effect_by_name(query)
@@ -2337,13 +2589,20 @@ local function handle_command(raw_text)
   local xr = handle_matrix_command(t)
   if xr then return xr end
 
+  -- 1c. WLED MultiRelay commands (works when "реле" is mentioned)
+  local rr = handle_relay_command(t)
+  if rr then return rr end
+
   -- 2. All other commands must mention the strip / WLED / backlight / garland
   if not mentions_strip(t) then
     return nil
   end
 
   local only = find_target_in_text(t)
-  return with_target(only, function()
+  local seg_target = only or state.targets[1]
+  local seg = seg_target and find_segment_in_text(seg_target, t) or nil
+  local seg_id = seg and seg.id or nil
+  return with_target_and_seg(only, seg_id, function()
 
   -- Status / check
   if t:find("статус", 1, true) or t:find("состояни", 1, true) or t:find("проверь", 1, true) then
@@ -2718,6 +2977,7 @@ local TOOLS = {
           http_port = t.http_port,
           leds = t.led_count,
           udp_port = t.udp_port,
+          segments = t.segments or {},
         }
       end
       local info = {
@@ -2790,6 +3050,133 @@ local TOOLS = {
         return "Показана эмоция на матрице: " .. m
       end
       return "Неизвестный режим матрицы: " .. tostring(m)
+    end,
+  },
+  {
+    name = "wled_segment",
+    description = "Управление отдельными сегментами (несколько ARGB/белых/CCT лент на одном контроллере WLED): список сегментов, вкл/выкл, яркость, цвет, белый канал W и температура CCT.",
+    parameters = {
+      type = "object",
+      properties = {
+        action = { type = "string", description = "list — список сегментов; on / off — вкл/выкл; set — яркость/цвет/белый/CCT/эффект" },
+        strip = { type = "string", description = "Имя контроллера WLED (необязательно; по умолчанию первый)" },
+        segment = { type = "string", description = "Номер сегмента (0..31) или его имя из WLED" },
+        brightness = { type = "number", description = "Яркость сегмента 1..100%" },
+        color = { type = "string", description = "Цвет RGB (название или #rrggbb)" },
+        white = { type = "number", description = "Отдельный белый канал W (0..100%) для RGBW/белых лент" },
+        cct = { type = "number", description = "Цветовая температура (0 — тёплый, 50 — нейтральный, 100 — холодный)" },
+        effect = { type = "string", description = "Название или номер эффекта (необязательно)" },
+        palette = { type = "string", description = "Название или номер палитры (необязательно)" },
+      },
+      required = { "action" },
+    },
+    handler = function(args)
+      args = args or {}
+      local act = jarvis.norm(tostring(args.action or "list"))
+      local target = (args.strip and args.strip ~= "") and find_target_by_name(args.strip) or state.targets[1]
+      if not target then
+        return "Контроллер WLED не найден."
+      end
+      if act == "list" or act == "список" then
+        sync_wled_info()
+        return jarvis.json.encode({
+          strip = target.name,
+          host = target.host,
+          segments = target.segments or {},
+        })
+      end
+      local seg = find_segment(target, args.segment)
+      if not seg then
+        return "Сегмент не найден: " .. tostring(args.segment or "не указан")
+      end
+      local label = (seg.name and seg.name ~= "") and ("«" .. seg.name .. "» (seg " .. tostring(seg.id) .. ")") or ("seg " .. tostring(seg.id))
+      return with_target_and_seg(target, seg.id, function()
+        if act == "on" or act == "вкл" then
+          local ok, err = set_power(true)
+          return ok and ("Сегмент " .. label .. " включён.") or ("Ошибка: " .. tostring(err))
+        elseif act == "off" or act == "выкл" then
+          local ok, err = set_power(false)
+          return ok and ("Сегмент " .. label .. " выключен.") or ("Ошибка: " .. tostring(err))
+        elseif act == "set" or act == "настроить" then
+          local parts = {}
+          if args.white ~= nil or args.cct ~= nil then
+            local ok, err = set_white_cct(tonumber(args.white), tonumber(args.cct), tonumber(args.brightness))
+            if not ok then return "Ошибка: " .. tostring(err) end
+            if args.white ~= nil then parts[#parts + 1] = "белый " .. tostring(math.floor(tonumber(args.white))) .. "%" end
+            if args.cct ~= nil then parts[#parts + 1] = "CCT " .. tostring(math.floor(tonumber(args.cct))) .. "%" end
+            if args.brightness ~= nil then parts[#parts + 1] = "яркость " .. tostring(math.floor(tonumber(args.brightness))) .. "%" end
+          elseif args.color and tostring(args.color) ~= "" then
+            local rgb = find_color(jarvis.norm(tostring(args.color)))
+            if not rgb then
+              local c = tostring(args.color)
+              if c:sub(1, 1) == "#" then
+                local r, g, b = parse_pixel_rgb(c)
+                if r then rgb = { r, g, b } end
+              end
+            end
+            if not rgb then return "Не понял цвет: " .. tostring(args.color) end
+            local ok, err = set_color_rgb(rgb[1], rgb[2], rgb[3], tonumber(args.brightness))
+            if not ok then return "Ошибка: " .. tostring(err) end
+            parts[#parts + 1] = "цвет " .. tostring(args.color)
+          elseif args.effect and tostring(args.effect) ~= "" then
+            local fx_id = tonumber(args.effect)
+            if not fx_id then
+              local fx = find_effect_by_name(tostring(args.effect))
+              if not fx then return "Эффект не найден: " .. tostring(args.effect) end
+              fx_id = fx.id
+            end
+            local pal_id = tonumber(args.palette)
+            local ok, err = set_effect(fx_id, pal_id)
+            if not ok then return "Ошибка: " .. tostring(err) end
+            parts[#parts + 1] = "эффект " .. tostring(args.effect)
+          elseif args.brightness ~= nil then
+            local ok, err, pct = set_brightness_pct(tonumber(args.brightness))
+            if not ok then return "Ошибка: " .. tostring(err) end
+            parts[#parts + 1] = "яркость " .. tostring(pct) .. "%"
+          else
+            return "Не указаны параметры (brightness, color, white, cct или effect)."
+          end
+          return "Сегмент " .. label .. ": " .. table.concat(parts, ", ")
+        end
+        return "Неизвестное действие для wled_segment: " .. tostring(act)
+      end)
+    end,
+  },
+  {
+    name = "wled_relay",
+    description = "Управление реле WLED: штатное реле питания переключается вместе с wled_power, а независимые каналы MultiRelay Usermod — через этот инструмент.",
+    parameters = {
+      type = "object",
+      properties = {
+        action = { type = "string", description = "on / off / toggle / status" },
+        relay = { type = "number", description = "Индекс реле MultiRelay (0..15, по умолчанию 0)" },
+        strip = { type = "string", description = "Имя контроллера WLED (необязательно; по умолчанию первый)" },
+      },
+      required = { "action" },
+    },
+    handler = function(args)
+      args = args or {}
+      local act = jarvis.norm(tostring(args.action or "status"))
+      if act == "вкл" then act = "on"
+      elseif act == "выкл" then act = "off"
+      elseif act == "переключить" then act = "toggle"
+      elseif act == "статус" then act = "status"
+      end
+      if act ~= "on" and act ~= "off" and act ~= "toggle" and act ~= "status" then
+        return "Неизвестное действие для wled_relay: " .. tostring(act)
+      end
+      local only = args.strip and args.strip ~= "" and find_target_by_name(args.strip) or nil
+      if args.strip and args.strip ~= "" and not only then
+        return "Контроллер не найден: " .. tostring(args.strip)
+      end
+      local idx = clamp(math.floor(tonumber(args.relay) or 0), 0, 15)
+      return with_target(only, function()
+        local ok, err, body = set_relay(idx, act)
+        if not ok then return "Ошибка реле: " .. tostring(err) end
+        if act == "status" then return "Статус реле WLED: " .. (body ~= "" and body or "ок") end
+        if act == "toggle" then return "Реле " .. tostring(idx) .. " переключено." end
+        return act == "on" and ("Реле " .. tostring(idx) .. " включено.") or ("Реле " .. tostring(idx) .. " выключено.")
+      end)
     end,
   },
 }
