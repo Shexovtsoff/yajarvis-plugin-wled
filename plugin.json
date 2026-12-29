@@ -1,8 +1,8 @@
 {
   "id": "wled",
   "name": "WLED",
-  "version": "0.2.0",
-  "description": "Управление лентами WLED (питание, яркость, цвет, 180+ эффектов, палитры, пресеты, таймер сна) и живая светомузыка по UDP DRGB/DNRGB.",
+  "version": "0.2.1",
+  "description": "Управление лентами WLED (питание, яркость, цвет, 180+ эффектов, палитры, пресеты, таймер сна), светомузыка и матрица 16×16 (эмоции, диалог, лампы) по UDP DRGB/DNRGB.",
   "author": "Shexovtsoff",
   "homepage": "https://github.com/Shexovtsoff/yajarvis-plugin-wled",
   "kind": "lua",
@@ -10,6 +10,7 @@
   "api": 1,
   "min_core": "0.11.3",
   "reboot_on_update": false,
+  "live_page": true,
   "category": "home",
   "icon": "icon.svg",
   "provides": ["commands", "tools"],
@@ -20,7 +21,8 @@
     "storage",
     "timers",
     "spectrum",
-    "udp"
+    "udp",
+    "events"
   ],
   "network_allow": [
     "192.168.0.0/16",
@@ -210,6 +212,135 @@
       "type": "bool",
       "default": true,
       "section": "Дополнительно"
+    },
+    {
+      "key": "matrix_enabled",
+      "label": "Включить режим матрицы 16×16",
+      "type": "bool",
+      "default": false,
+      "section": "Матрица 16×16",
+      "hint": "Анимированные эмоции, состояние диалога и лампы по UDP DRGB (256 диодов)."
+    },
+    {
+      "key": "matrix_strip",
+      "label": "Имя ленты-матрицы (пусто — авто)",
+      "type": "text",
+      "default": "",
+      "section": "Матрица 16×16",
+      "hint": "Если пусто — выбираются все включённые ленты ровно на 256 диодов."
+    },
+    {
+      "key": "matrix_wiring",
+      "label": "Разводка матрицы",
+      "type": "select",
+      "default": "Змейка (сначала вправо)",
+      "section": "Матрица 16×16",
+      "options": [
+        "Змейка (сначала вправо)",
+        "Змейка (сначала влево)",
+        "Построчно (слева направо)",
+        "Построчно (справа налево)"
+      ]
+    },
+    {
+      "key": "matrix_flip_y",
+      "label": "Перевернуть по вертикали",
+      "type": "bool",
+      "default": false,
+      "section": "Матрица 16×16",
+      "hint": "Включите, если первый диод находится снизу."
+    },
+    {
+      "key": "matrix_brightness",
+      "label": "Яркость матрицы",
+      "type": "range",
+      "min": 5,
+      "max": 100,
+      "step": 5,
+      "unit": "%",
+      "default": 70,
+      "section": "Матрица 16×16"
+    },
+    {
+      "key": "matrix_follow_dialog",
+      "label": "Показывать диалог (слушаю / думаю / говорю)",
+      "type": "bool",
+      "default": true,
+      "section": "Матрица 16×16"
+    },
+    {
+      "key": "matrix_follow_mood",
+      "label": "Реагировать на эмоции ядра (led.mood)",
+      "type": "bool",
+      "default": true,
+      "section": "Матрица 16×16"
+    },
+    {
+      "key": "matrix_follow_lamp",
+      "label": "Зеркалить лампы (ночник / лава / свеча)",
+      "type": "bool",
+      "default": true,
+      "section": "Матрица 16×16"
+    },
+    {
+      "key": "matrix_idle_mode",
+      "label": "В режиме ожидания",
+      "type": "select",
+      "default": "Выкл (отдать WLED)",
+      "section": "Матрица 16×16",
+      "options": [
+        "Выкл (отдать WLED)",
+        "Спокойные глаза"
+      ]
+    },
+    {
+      "key": "matrix_animations",
+      "label": "Свои анимации (подмена)",
+      "type": "table",
+      "reorder": true,
+      "max_items": 200,
+      "add_label": "Добавить анимацию",
+      "item_label": "Анимация",
+      "section": "Матрица 16×16",
+      "hint": "Добавьте свои покадровые анимации 16×16 в JSON и привяжите к эмоции, диалогу, лампе или выберите «Своя (по имени / команде)». Редактор: https://shexovtsoff.github.io/yajarvis-plugin-wled/",
+      "columns": [
+        { "key": "name", "label": "Название" },
+        { "key": "trigger", "label": "Событие" },
+        { "key": "enabled", "label": "Вкл" }
+      ],
+      "fields": [
+        { "key": "enabled", "label": "Включена", "type": "bool", "default": true },
+        { "key": "name", "label": "Название", "type": "text", "default": "Моя анимация", "hint": "Например: Моя улыбка, Котик, Красный гнев." },
+        {
+          "key": "trigger",
+          "label": "За что отвечает",
+          "type": "select",
+          "default": "Радость (happy)",
+          "options": [
+            "Своя (по имени / команде)",
+            "Радость (happy)",
+            "Любовь (love)",
+            "Смех (laugh)",
+            "Доброта (kind)",
+            "Удивление (surprised)",
+            "Злость (angry)",
+            "Грусть (sad)",
+            "Безразличие (meh)",
+            "Сонливость (sleepy)",
+            "Слушаю (listening)",
+            "Думаю (thinking)",
+            "Говорю (speaking)",
+            "Ожидание (idle)",
+            "Ночник (night)",
+            "Лава-лампа (lava)",
+            "Свеча (candle)"
+          ]
+        },
+        { "key": "fps", "label": "Кадров в секунду (FPS)", "type": "number", "default": 6, "hint": "1–30 FPS (если в JSON не указан ms у кадров)." },
+        { "key": "loop", "label": "Зациклить", "type": "bool", "default": true },
+        { "key": "data", "label": "JSON анимации 16×16", "type": "textarea", "default": "", "hint": "Формат: {\"fps\":4,\"palette\":{\"R\":\"#ff0000\"},\"frames\":[[\"...\"]] } либо разреженные пиксели {\"frames\":[{\"ms\":200,\"p\":[[x,y,\"#rrggbb\"]]}]} либо плоский массив 256 цветов." }
+      ],
+      "default": []
     }
   ],
   "actions": [
@@ -218,6 +349,10 @@
     { "id": "prev-mode", "label": "Пред. режим", "kind": "ghost" },
     { "id": "next-mode", "label": "След. режим", "kind": "ghost" },
     { "id": "next-palette", "label": "След. палитра", "kind": "ghost" },
+    { "id": "matrix-demo", "label": "Тест эмоций", "kind": "ghost" },
+    { "id": "matrix-lamp", "label": "Тест лампы", "kind": "ghost" },
+    { "id": "matrix-play-custom", "label": "Своя анимация ▶", "kind": "ghost" },
+    { "id": "matrix-stop", "label": "Стоп матрица", "kind": "ghost" },
     { "id": "sync-info", "label": "Обновить WLED", "kind": "ghost" }
   ]
 }

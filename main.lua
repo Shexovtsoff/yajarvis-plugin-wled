@@ -194,6 +194,25 @@ local state = {
   wled_state = nil,
   online_ok = false,
   last_sync_err = nil,
+  -- 16x16 matrix state
+  matrix_timer = nil,
+  matrix_active = false,
+  matrix_t0 = 0,
+  matrix_dialog = nil,      -- "listening" | "thinking" | "speaking" | nil
+  matrix_mood = nil,        -- mood id string or nil
+  matrix_mood_until = 0,    -- ms timestamp
+  matrix_lamp = nil,        -- "night" | "lava" | "candle" | nil
+  matrix_demo_until = 0,    -- ms timestamp
+  matrix_lamp_test_idx = 0,
+  matrix_custom_anims = {}, -- trigger_id -> parsed animation
+  matrix_custom_by_name = {}, -- norm(name) -> parsed animation
+  matrix_custom_list = {},    -- ordered array of parsed custom animations
+  matrix_custom_idx = 0,
+  matrix_custom_active = nil, -- currently playing standalone animation
+  matrix_custom_until = 0,    -- ms timestamp (0 = until stopped)
+  matrix_anim_errors = 0,
+  matrix_anim_started_at = 0,
+  matrix_last_key = "",
 }
 
 for i = 1, 12 do
@@ -464,7 +483,9 @@ local function http_json(url, method, body, timeout_ms)
     ok, res = pcall(jarvis.fetch, url, opts)
   end
   if not ok then
-    return nil, tostring(res or "ошибка fetch")
+    local msg = tostring(res or "ошибка fetch")
+    msg = msg:gsub("%s*stack traceback:.*", "")
+    return nil, msg
   end
   if type(res) ~= "table" then
     return nil, "пустой ответ fetch"
@@ -1373,6 +1394,688 @@ local function stop_music(reason)
   update_status(reason)
 end
 
+-- =========================================================================
+-- 16x16 Matrix Engine (animated moods, dialog faces & lamps via UDP DRGB)
+-- =========================================================================
+
+local MATRIX_W, MATRIX_H = 16, 16
+local MATRIX_N = 256
+
+local MATRIX_MOOD_ORDER = {
+  "happy", "love", "laugh", "kind", "surprised", "angry", "sad", "meh", "sleepy",
+}
+
+local MATRIX_MOODS = {
+  happy = true,
+  kind = true,
+  meh = true,
+  sad = true,
+  surprised = true,
+  love = true,
+  laugh = true,
+  sleepy = true,
+  angry = true,
+}
+
+local MATRIX_TRIGGER_MAP = {
+  ["своя (по имени / команде)"] = "custom",
+  ["радость (happy)"] = "happy",
+  ["любовь (love)"] = "love",
+  ["смех (laugh)"] = "laugh",
+  ["доброта (kind)"] = "kind",
+  ["удивление (surprised)"] = "surprised",
+  ["злость (angry)"] = "angry",
+  ["грусть (sad)"] = "sad",
+  ["безразличие (meh)"] = "meh",
+  ["сонливость (sleepy)"] = "sleepy",
+  ["слушаю (listening)"] = "listening",
+  ["думаю (thinking)"] = "thinking",
+  ["говорю (speaking)"] = "speaking",
+  ["ожидание (idle)"] = "idle",
+  ["ночник (night)"] = "night",
+  ["лава-лампа (lava)"] = "lava",
+  ["свеча (candle)"] = "candle",
+}
+
+local function normalize_matrix_trigger(raw)
+  local s = trim(tostring(raw or ""))
+  if s == "" then return "" end
+  local low = jarvis.norm(s)
+  if MATRIX_TRIGGER_MAP[low] then return MATRIX_TRIGGER_MAP[low] end
+  for k, v in pairs(MATRIX_TRIGGER_MAP) do
+    if jarvis.norm(k) == low or low == v then return v end
+  end
+  local paren = s:match("%(([%a_]+)%)")
+  if paren then return paren:lower() end
+  return low
+end
+
+local function parse_pixel_rgb(val)
+  if type(val) ~= "string" then return nil end
+  local h = val:gsub("#", ""):gsub("%s+", "")
+  if h == "" or h == "." or h == "0" then return nil end
+  if #h == 3 then
+    h = h:sub(1, 1):rep(2) .. h:sub(2, 2):rep(2) .. h:sub(3, 3):rep(2)
+  end
+  if #h ~= 6 then return nil end
+  local r = tonumber(h:sub(1, 2), 16)
+  local g = tonumber(h:sub(3, 4), 16)
+  local b = tonumber(h:sub(5, 6), 16)
+  if not r or not g or not b then return nil end
+  return r, g, b
+end
+
+local function parse_custom_animation(raw, default_fps, default_loop)
+  if type(raw) ~= "string" then return nil end
+  local txt = trim(raw)
+  if txt == "" then return nil end
+  local ok, doc = pcall(jarvis.json.decode, txt)
+  if not ok or type(doc) ~= "table" then return nil end
+  local fps = clamp(tonumber(doc.fps) or tonumber(default_fps) or 6, 1, 30)
+  local default_ms = math.floor(1000 / fps + 0.5)
+  local loop = default_loop ~= false
+  if doc.loop ~= nil then loop = doc.loop == true end
+  local palette = {}
+  if type(doc.palette) == "table" then
+    for k, v in pairs(doc.palette) do
+      local r, g, b = parse_pixel_rgb(v)
+      if r then palette[tostring(k)] = { r, g, b } end
+    end
+  end
+  local src_frames = doc.frames
+  if type(src_frames) ~= "table" or #src_frames == 0 then
+    -- Allow single frame directly as doc.p or doc.rows
+    if type(doc.p) == "table" or type(doc.rows) == "table" then
+      src_frames = { doc }
+    else
+      return nil
+    end
+  end
+  local frames = {}
+  local total_ms = 0
+  for fi = 1, #src_frames do
+    local fr = src_frames[fi]
+    local ms = default_ms
+    local px = {}
+    if type(fr) == "table" then
+      if tonumber(fr.ms) and tonumber(fr.ms) > 0 then
+        ms = clamp(math.floor(tonumber(fr.ms)), 33, 60000)
+      end
+      local rows = fr.rows
+      if not rows and type(fr[1]) == "string" and #fr == MATRIX_H then
+        rows = fr
+      end
+      if type(rows) == "table" then
+        for ry = 1, math.min(MATRIX_H, #rows) do
+          local row = tostring(rows[ry] or "")
+          for rx = 1, math.min(MATRIX_W, #row) do
+            local ch = row:sub(rx, rx)
+            local col = palette[ch]
+            if col then
+              px[#px + 1] = { (ry - 1) * MATRIX_W + rx, col[1], col[2], col[3] }
+            end
+          end
+        end
+      elseif type(fr.p) == "table" then
+        for pi = 1, #fr.p do
+          local item = fr.p[pi]
+          if type(item) == "table" then
+            local x, y = tonumber(item[1]), tonumber(item[2])
+            if x and y and x >= 0 and x < MATRIX_W and y >= 0 and y < MATRIX_H then
+              local r, g, b
+              if type(item[3]) == "string" then
+                r, g, b = parse_pixel_rgb(item[3])
+              elseif tonumber(item[3]) and tonumber(item[4]) and tonumber(item[5]) then
+                r, g, b = clamp(tonumber(item[3]), 0, 255), clamp(tonumber(item[4]), 0, 255), clamp(tonumber(item[5]), 0, 255)
+              end
+              if r then
+                px[#px + 1] = { math.floor(y) * MATRIX_W + math.floor(x) + 1, r, g, b }
+              end
+            end
+          end
+        end
+      elseif type(fr.px) == "table" or (#fr == MATRIX_N) then
+        local arr = type(fr.px) == "table" and fr.px or fr
+        for idx = 1, math.min(MATRIX_N, #arr) do
+          local r, g, b = parse_pixel_rgb(arr[idx])
+          if r then
+            px[#px + 1] = { idx, r, g, b }
+          end
+        end
+      end
+    end
+    frames[#frames + 1] = { ms = ms, px = px }
+    total_ms = total_ms + ms
+  end
+  if #frames == 0 or total_ms <= 0 then return nil end
+  return {
+    fps = fps,
+    loop = loop,
+    frames = frames,
+    total_ms = total_ms,
+  }
+end
+
+local function rebuild_matrix_animations()
+  state.matrix_custom_anims = {}
+  state.matrix_custom_by_name = {}
+  state.matrix_custom_list = {}
+  state.matrix_anim_errors = 0
+  local rows = cfg("matrix_animations", nil)
+  if type(rows) ~= "table" then return end
+  for i = 1, #rows do
+    local row = rows[i]
+    if type(row) == "table" then
+      local enabled = row.enabled
+      if enabled == nil then enabled = true end
+      if type(enabled) == "string" then enabled = enabled == "true" or enabled == "1" end
+      if enabled then
+        local trig = normalize_matrix_trigger(row.trigger)
+        local nm = trim(tostring(row.name or ""))
+        local anim = parse_custom_animation(row.data, row.fps, row.loop)
+        if anim then
+          anim.name = nm ~= "" and nm or trig
+          anim.trigger = trig
+          state.matrix_custom_list[#state.matrix_custom_list + 1] = anim
+          if trig ~= "" and not state.matrix_custom_anims[trig] then
+            state.matrix_custom_anims[trig] = anim
+          end
+          if nm ~= "" then
+            state.matrix_custom_by_name[jarvis.norm(nm)] = anim
+          end
+        elseif trim(tostring(row.data or "")) ~= "" then
+          state.matrix_anim_errors = state.matrix_anim_errors + 1
+        end
+      end
+    end
+  end
+end
+
+local function render_custom_animation(cr, cg, cb, anim, elapsed_ms)
+  local pos = elapsed_ms
+  if anim.loop then
+    pos = pos % anim.total_ms
+  elseif pos >= anim.total_ms then
+    pos = anim.total_ms - 1
+  end
+  if pos < 0 then pos = 0 end
+  local acc = 0
+  local chosen = anim.frames[#anim.frames]
+  for i = 1, #anim.frames do
+    local fr = anim.frames[i]
+    acc = acc + fr.ms
+    if pos < acc then
+      chosen = fr
+      break
+    end
+  end
+  local px = chosen.px
+  for i = 1, #px do
+    local e = px[i]
+    local idx = e[1]
+    cr[idx], cg[idx], cb[idx] = e[2], e[3], e[4]
+  end
+end
+
+local function is_matrix_target(t)
+  if not t then return false end
+  local wanted = trim(tostring(cfg("matrix_strip", "") or ""))
+  if wanted ~= "" then
+    return jarvis.norm(t.name or "") == jarvis.norm(wanted)
+  end
+  return t.led_count == MATRIX_N
+end
+
+local function matrix_targets()
+  local out = {}
+  for i = 1, #state.targets do
+    local t = state.targets[i]
+    if is_matrix_target(t) then
+      out[#out + 1] = t
+    end
+  end
+  return out
+end
+
+local function matrix_xy_to_idx(x, y, wiring, flip_y)
+  local ry = flip_y and (MATRIX_H - 1 - y) or y
+  local rx = x
+  if wiring == "Змейка (сначала вправо)" then
+    if ry % 2 == 1 then rx = MATRIX_W - 1 - x end
+  elseif wiring == "Змейка (сначала влево)" then
+    if ry % 2 == 0 then rx = MATRIX_W - 1 - x end
+  elseif wiring == "Построчно (справа налево)" then
+    rx = MATRIX_W - 1 - x
+  end
+  return ry * MATRIX_W + rx + 1
+end
+
+local function new_canvas()
+  local r, g, b = {}, {}, {}
+  for i = 1, MATRIX_N do
+    r[i], g[i], b[i] = 0, 0, 0
+  end
+  return r, g, b
+end
+
+local function c_px(cr, cg, cb, x, y, r, g, b)
+  x = math.floor(x + 0.5)
+  y = math.floor(y + 0.5)
+  if x < 0 or x >= MATRIX_W or y < 0 or y >= MATRIX_H then return end
+  local idx = y * MATRIX_W + x + 1
+  cr[idx] = clamp(r, 0, 255)
+  cg[idx] = clamp(g, 0, 255)
+  cb[idx] = clamp(b, 0, 255)
+end
+
+local function c_add(cr, cg, cb, x, y, r, g, b)
+  x = math.floor(x + 0.5)
+  y = math.floor(y + 0.5)
+  if x < 0 or x >= MATRIX_W or y < 0 or y >= MATRIX_H then return end
+  local idx = y * MATRIX_W + x + 1
+  cr[idx] = clamp(cr[idx] + r, 0, 255)
+  cg[idx] = clamp(cg[idx] + g, 0, 255)
+  cb[idx] = clamp(cb[idx] + b, 0, 255)
+end
+
+local function c_rect(cr, cg, cb, x0, y0, x1, y1, r, g, b)
+  for y = y0, y1 do
+    for x = x0, x1 do
+      c_px(cr, cg, cb, x, y, r, g, b)
+    end
+  end
+end
+
+local function c_circle(cr, cg, cb, cx, cy, rad, r, g, b)
+  local r2 = rad * rad
+  for y = math.max(0, math.floor(cy - rad)), math.min(15, math.ceil(cy + rad)) do
+    for x = math.max(0, math.floor(cx - rad)), math.min(15, math.ceil(cx + rad)) do
+      local dx, dy = x - cx, y - cy
+      if dx * dx + dy * dy <= r2 then
+        c_px(cr, cg, cb, x, y, r, g, b)
+      end
+    end
+  end
+end
+
+local function c_bmp(cr, cg, cb, ox, oy, rows, r, g, b)
+  for ry = 1, #rows do
+    local s = rows[ry]
+    for rx = 1, #s do
+      if s:sub(rx, rx) ~= "." and s:sub(rx, rx) ~= " " then
+        c_px(cr, cg, cb, ox + rx - 1, oy + ry - 1, r, g, b)
+      end
+    end
+  end
+end
+
+local function c_eye_pair(cr, cg, cb, ey, h, dx, r, g, b)
+  dx = math.floor(dx + 0.5)
+  local y0 = math.floor(ey - h / 2 + 0.5)
+  local y1 = y0 + math.max(1, math.floor(h + 0.5)) - 1
+  c_rect(cr, cg, cb, 2 + dx, y0, 5 + dx, y1, r, g, b)
+  c_rect(cr, cg, cb, 10 + dx, y0, 13 + dx, y1, r, g, b)
+end
+
+local function send_matrix_frame(target, cr, cg, cb)
+  local host = target.host
+  local port = target.udp_port or 21324
+  local timeout = math.floor(cfg_num("udp_timeout", 2, 1, 10))
+  local use_gamma = cfg_bool("gamma", true)
+  local bri = cfg_num("matrix_brightness", 70, 5, 100) / 100.0
+  local wiring = tostring(cfg("matrix_wiring", "Змейка (сначала вправо)") or "Змейка (сначала вправо)")
+  local flip_y = cfg_bool("matrix_flip_y", false)
+  local count = math.min(MATRIX_N, target.led_count or MATRIX_N)
+  local mapped_r, mapped_g, mapped_b = {}, {}, {}
+  for y = 0, MATRIX_H - 1 do
+    for x = 0, MATRIX_W - 1 do
+      local src = y * MATRIX_W + x + 1
+      local dst = matrix_xy_to_idx(x, y, wiring, flip_y)
+      mapped_r[dst] = cr[src]
+      mapped_g[dst] = cg[src]
+      mapped_b[dst] = cb[src]
+    end
+  end
+  local buf = { CHAR[2], CHAR[timeout] }
+  local n = 2
+  for i = 1, count do
+    local r = clamp(math.floor((mapped_r[i] or 0) * bri + 0.5), 0, 255)
+    local g = clamp(math.floor((mapped_g[i] or 0) * bri + 0.5), 0, 255)
+    local b = clamp(math.floor((mapped_b[i] or 0) * bri + 0.5), 0, 255)
+    if use_gamma then
+      r, g, b = GAMMA[r], GAMMA[g], GAMMA[b]
+    end
+    buf[n + 1] = CHAR[r]
+    buf[n + 2] = CHAR[g]
+    buf[n + 3] = CHAR[b]
+    n = n + 3
+  end
+  local ok, sent = pcall(jarvis.udp.send, host, port, table.concat(buf))
+  if not ok then
+    state.last_udp_err = tostring(sent)
+    return false
+  end
+  state.last_udp_err = nil
+  return true
+end
+
+local BMP_HEART = {
+  ".#.#.",
+  "#####",
+  "#####",
+  ".###.",
+  "..#..",
+}
+
+local BMP_Z = {
+  "###",
+  "..#",
+  ".#.",
+  "#..",
+  "###",
+}
+
+local function render_matrix_mood(cr, cg, cb, mood, t)
+  local blink = (t % 3.2) > 3.02
+  if mood == "happy" then
+    local bob = math.sin(t * 5.0) * 0.6
+    c_bmp(cr, cg, cb, 2, 4 + math.floor(bob + 0.5), { ".###.", "#...#" }, 40, 240, 170)
+    c_bmp(cr, cg, cb, 9, 4 + math.floor(bob + 0.5), { ".###.", "#...#" }, 40, 240, 170)
+    c_rect(cr, cg, cb, 1, 7, 2, 8, 255, 90, 120)
+    c_rect(cr, cg, cb, 13, 7, 14, 8, 255, 90, 120)
+    c_bmp(cr, cg, cb, 3, 10, { "#........#", ".#......#.", "..######.." }, 255, 220, 80)
+  elseif mood == "love" then
+    local pulse = math.sin(t * 6.5) > 0 and 0 or 1
+    c_bmp(cr, cg, cb, 1, 3 + pulse, BMP_HEART, 255, 40, 95)
+    c_bmp(cr, cg, cb, 10, 3 + (1 - pulse), BMP_HEART, 255, 60, 120)
+    c_bmp(cr, cg, cb, 4, 10, { "#......#", ".#....#.", "..####.." }, 255, 130, 170)
+  elseif mood == "laugh" then
+    local hop = math.floor(math.abs(math.sin(t * 9.0)) * 1.4)
+    c_bmp(cr, cg, cb, 2, 3 - hop, { "#..", ".#.", "#.." }, 255, 225, 60)
+    c_bmp(cr, cg, cb, 11, 3 - hop, { "..#", ".#.", "..#" }, 255, 225, 60)
+    c_bmp(cr, cg, cb, 3, 9 - hop, { "##########", "#........#", ".########.", "..######.." }, 255, 120, 40)
+    c_rect(cr, cg, cb, 5, 10 - hop, 10, 10 - hop, 255, 235, 200)
+  elseif mood == "angry" then
+    local drop = math.sin(t * 8.0) > 0.3 and 1 or 0
+    for i = 0, 4 do
+      c_px(cr, cg, cb, 1 + i, 2 + drop + math.floor(i / 2), 255, 40, 20)
+      c_px(cr, cg, cb, 14 - i, 2 + drop + math.floor(i / 2), 255, 40, 20)
+    end
+    c_eye_pair(cr, cg, cb, 6, 3, 0, 255, 65, 30)
+    c_bmp(cr, cg, cb, 3, 11, { "..######..", ".#......#.", "#........#" }, 255, 60, 30)
+  elseif mood == "sad" then
+    c_eye_pair(cr, cg, cb, 5, blink and 1 or 3, 0, 70, 150, 255)
+    c_bmp(cr, cg, cb, 2, 3, { "..###", "##..." }, 90, 170, 255)
+    c_bmp(cr, cg, cb, 9, 3, { "###..", "...##" }, 90, 170, 255)
+    c_bmp(cr, cg, cb, 3, 11, { "..######..", ".#......#." }, 80, 160, 255)
+    local tear_y = 7 + math.floor((t * 3.5) % 8)
+    c_rect(cr, cg, cb, 12, tear_y, 12, math.min(15, tear_y + 1), 60, 230, 255)
+  elseif mood == "surprised" then
+    local p = 2.0 + math.sin(t * 6.0) * 0.45
+    c_circle(cr, cg, cb, 4, 5, p, 255, 225, 80)
+    c_circle(cr, cg, cb, 11, 5, p, 255, 225, 80)
+    c_px(cr, cg, cb, 4, 5, 20, 20, 40)
+    c_px(cr, cg, cb, 11, 5, 20, 20, 40)
+    c_circle(cr, cg, cb, 7.5, 11.5, 1.6 + math.sin(t * 5.0) * 0.3, 255, 150, 60)
+  elseif mood == "kind" then
+    local glow = 0.75 + 0.25 * math.sin(t * 2.5)
+    c_bmp(cr, cg, cb, 2, 4, { ".###.", "#...#" }, 255 * glow, 210 * glow, 95 * glow)
+    c_bmp(cr, cg, cb, 9, 4, { ".###.", "#...#" }, 255 * glow, 210 * glow, 95 * glow)
+    c_rect(cr, cg, cb, 1, 7, 2, 8, 255, 120, 140)
+    c_rect(cr, cg, cb, 13, 7, 14, 8, 255, 120, 140)
+    c_bmp(cr, cg, cb, 4, 10, { "#......#", ".######." }, 255, 210, 100)
+  elseif mood == "meh" then
+    local glance = math.sin(t * 1.4) > 0.55 and 1 or (math.sin(t * 1.4) < -0.55 and -1 or 0)
+    c_rect(cr, cg, cb, 2 + glance, 5, 5 + glance, 6, 150, 180, 210)
+    c_rect(cr, cg, cb, 10 + glance, 5, 13 + glance, 6, 150, 180, 210)
+    c_rect(cr, cg, cb, 4, 11, 11, 11, 140, 165, 195)
+  elseif mood == "sleepy" then
+    local breathe = math.sin(t * 1.6) * 0.5
+    c_rect(cr, cg, cb, 2, 6 + math.floor(breathe + 0.5), 5, 6 + math.floor(breathe + 0.5), 110, 130, 240)
+    c_rect(cr, cg, cb, 10, 6 + math.floor(breathe + 0.5), 13, 6 + math.floor(breathe + 0.5), 110, 130, 240)
+    c_rect(cr, cg, cb, 6, 11, 9, 11, 90, 110, 210)
+    local zy = 8 - math.floor((t * 2.2) % 8)
+    c_bmp(cr, cg, cb, 12, zy, BMP_Z, 120, 180, 255)
+  end
+end
+
+local function render_matrix_dialog(cr, cg, cb, mode, t)
+  local blink = (t % 3.8) > 3.64
+  if mode == "listening" then
+    local p = 0.55 + 0.45 * math.sin(t * 7.0)
+    for i = 0, 15 do
+      c_px(cr, cg, cb, i, 0, 0, 190 * p, 255 * p)
+      c_px(cr, cg, cb, i, 15, 0, 190 * p, 255 * p)
+    end
+    c_eye_pair(cr, cg, cb, 7, blink and 1 or 5, 0, 40, 235, 255)
+    c_rect(cr, cg, cb, 6, 12, 9, 12, 40, 200, 255)
+  elseif mode == "thinking" then
+    local look = math.sin(t * 2.6) * 1.3
+    c_eye_pair(cr, cg, cb, 5, blink and 1 or 4, look, 100, 180, 255)
+    for k = 0, 2 do
+      local ph = (t * 4.5 - k * 0.9) % 3.0
+      local lift = ph < 1.0 and math.floor(math.sin(ph * math.pi) * 2.0) or 0
+      c_rect(cr, cg, cb, 4 + k * 3, 12 - lift, 5 + k * 3, 13 - lift, 255, 195, 65)
+    end
+  elseif mode == "speaking" then
+    c_eye_pair(cr, cg, cb, 5, blink and 1 or 4, 0, 60, 240, 200)
+    for x = 3, 12 do
+      local h = 1 + math.floor(math.abs(math.sin(t * 11.0 + x * 0.75)) * 3.0)
+      local y0 = 11 - math.floor(h / 2)
+      local y1 = math.min(14, y0 + h - 1)
+      c_rect(cr, cg, cb, x, y0, x, y1, 30, 225, 255)
+    end
+  else
+    -- Calm idle eyes with subtle random-like glance
+    local glance = math.sin(t * 0.55) > 0.7 and 1 or (math.sin(t * 0.55) < -0.7 and -1 or 0)
+    c_eye_pair(cr, cg, cb, 7, blink and 1 or 4, glance, 25, 155, 210)
+  end
+end
+
+local function render_matrix_lamp(cr, cg, cb, lamp, t)
+  if lamp == "night" then
+    local breathe = 0.8 + 0.2 * math.sin(t * 0.9)
+    for y = 0, 15 do
+      for x = 0, 15 do
+        local d = math.sqrt((x - 7.5)^2 + (y - 7.5)^2) / 10.6
+        local v = clamp((1.0 - d * 0.55) * breathe, 0, 1)
+        c_px(cr, cg, cb, x, y, 255 * v, 145 * v, 42 * v)
+      end
+    end
+  elseif lamp == "lava" then
+    local bx1, by1 = 7.5 + math.sin(t * 0.7) * 4.2, 7.5 + math.cos(t * 0.55) * 5.2
+    local bx2, by2 = 7.5 + math.cos(t * 0.5) * 4.5, 7.5 + math.sin(t * 0.65) * 4.8
+    local bx3, by3 = 7.5 + math.sin(t * 0.9 + 1.8) * 3.5, 7.5 + math.sin(t * 0.4 + 0.6) * 5.5
+    for y = 0, 15 do
+      for x = 0, 15 do
+        local f = 10.0 / ((x - bx1)^2 + (y - by1)^2 + 4.0)
+                + 9.0  / ((x - bx2)^2 + (y - by2)^2 + 4.5)
+                + 7.5  / ((x - bx3)^2 + (y - by3)^2 + 4.0)
+        if f > 0.7 then
+          local k = clamp((f - 0.7) * 1.4, 0, 1)
+          c_px(cr, cg, cb, x, y, lerp(190, 255, k), lerp(20, 175, k), lerp(35, 30, k))
+        else
+          local bg = clamp(f * 0.35, 0, 0.25)
+          c_px(cr, cg, cb, x, y, 110 * bg, 10 * bg, 70 * bg)
+        end
+      end
+    end
+  elseif lamp == "candle" then
+    local sway = math.sin(t * 4.3) * 0.9 + math.sin(t * 9.7) * 0.4
+    local flick = 0.84 + 0.16 * math.sin(t * 13.0) * math.cos(t * 7.1)
+    for y = 0, 15 do
+      for x = 0, 15 do
+        local dy = (15 - y)
+        local cx = 7.5 + sway * (dy / 14.0)
+        local width = math.max(1.0, 4.8 - dy * 0.26)
+        local d = math.abs(x - cx) / width
+        local v = clamp((1.0 - d * d) * (1.0 - dy / 17.5) * flick, 0, 1)
+        if v > 0.05 then
+          c_px(cr, cg, cb, x, y, 255 * v, (v * v * 210), (v * v * v * 90))
+        end
+      end
+    end
+  end
+end
+
+local function matrix_desired_state()
+  if not cfg_bool("matrix_enabled", false) then return nil, nil end
+  local now = jarvis.now()
+  if state.matrix_mood and now < state.matrix_mood_until then
+    return "mood", state.matrix_mood
+  end
+  if state.matrix_mood and now >= state.matrix_mood_until then
+    state.matrix_mood = nil
+  end
+  if state.matrix_demo_until > 0 then
+    if now < state.matrix_demo_until then
+      local idx = (math.floor((state.matrix_demo_until - now) / 2500)) % #MATRIX_MOOD_ORDER
+      local m = MATRIX_MOOD_ORDER[#MATRIX_MOOD_ORDER - idx]
+      return "mood", m
+    end
+    state.matrix_demo_until = 0
+  end
+  if state.matrix_custom_active then
+    if state.matrix_custom_until == 0 or now < state.matrix_custom_until then
+      return "custom", state.matrix_custom_active.name or "custom"
+    end
+    state.matrix_custom_active = nil
+    state.matrix_custom_until = 0
+  end
+  if state.matrix_dialog and cfg_bool("matrix_follow_dialog", true) then
+    return "dialog", state.matrix_dialog
+  end
+  if state.matrix_lamp and cfg_bool("matrix_follow_lamp", true) then
+    return "lamp", state.matrix_lamp
+  end
+  local idle_mode = tostring(cfg("matrix_idle_mode", "Выкл (отдать WLED)") or "")
+  if idle_mode == "Спокойные глаза" then
+    return "dialog", "idle"
+  elseif idle_mode ~= "" and idle_mode ~= "Выкл (отдать WLED)" then
+    local anim = state.matrix_custom_by_name[jarvis.norm(idle_mode)]
+    if anim then
+      return "idle_custom", anim.name or idle_mode
+    end
+  end
+  return nil, nil
+end
+
+local function stop_matrix()
+  if state.matrix_timer then
+    pcall(jarvis.timers.cancel, state.matrix_timer)
+    state.matrix_timer = nil
+  end
+  state.matrix_active = false
+end
+
+local function matrix_tick()
+  local kind, val = matrix_desired_state()
+  if not kind then
+    stop_matrix()
+    return
+  end
+  local targets = matrix_targets()
+  if #targets == 0 then
+    stop_matrix()
+    return
+  end
+  local now = jarvis.now()
+  local key = tostring(kind) .. ":" .. tostring(val)
+  if key ~= state.matrix_last_key then
+    state.matrix_last_key = key
+    state.matrix_anim_started_at = now
+  end
+  local elapsed_ms = now - state.matrix_anim_started_at
+  local t = (now - state.matrix_t0) / 1000.0
+  local cr, cg, cb = new_canvas()
+  local custom = (kind == "custom" and state.matrix_custom_active)
+    or (kind == "idle_custom" and state.matrix_custom_by_name[jarvis.norm(tostring(val or ""))])
+    or state.matrix_custom_anims[val]
+  if custom then
+    render_custom_animation(cr, cg, cb, custom, elapsed_ms)
+  elseif kind == "mood" then
+    render_matrix_mood(cr, cg, cb, val, t)
+  elseif kind == "dialog" then
+    render_matrix_dialog(cr, cg, cb, val, t)
+  elseif kind == "lamp" then
+    render_matrix_lamp(cr, cg, cb, val, t)
+  end
+  for i = 1, #targets do
+    send_matrix_frame(targets[i], cr, cg, cb)
+  end
+end
+
+local function sync_matrix_timer()
+  local kind = matrix_desired_state()
+  local targets = matrix_targets()
+  if not kind or #targets == 0 then
+    stop_matrix()
+    return
+  end
+  if not state.matrix_timer then
+    state.matrix_t0 = jarvis.now()
+    state.matrix_active = true
+    state.matrix_timer = jarvis.timers.every(33, matrix_tick)
+  end
+  matrix_tick()
+end
+
+local function show_matrix_mood(mood, seconds)
+  if not MATRIX_MOODS[mood] then return false end
+  state.matrix_mood = mood
+  state.matrix_mood_until = jarvis.now() + clamp(tonumber(seconds) or 5, 1, 30) * 1000
+  sync_matrix_timer()
+  return true
+end
+
+local function start_matrix_demo()
+  state.matrix_demo_until = jarvis.now() + (#MATRIX_MOOD_ORDER * 2500)
+  state.matrix_mood = nil
+  sync_matrix_timer()
+end
+
+local function play_custom_animation(anim, seconds)
+  if not anim then return false end
+  state.matrix_mood = nil
+  state.matrix_demo_until = 0
+  state.matrix_custom_active = anim
+  local sec = tonumber(seconds)
+  state.matrix_custom_until = (sec and sec > 0) and (jarvis.now() + clamp(sec, 1, 3600) * 1000) or 0
+  state.matrix_last_key = ""
+  sync_matrix_timer()
+  return true
+end
+
+local function handle_matrix_command(t)
+  if not cfg_bool("matrix_enabled", false) then return nil end
+  local is_stop = (t:find("выключ", 1, true) or t:find("стоп", 1, true) or t:find("останов", 1, true) or t:find("убер", 1, true))
+    and (t:find("анимац", 1, true) or t:find("матриц", 1, true))
+  if is_stop then
+    state.matrix_custom_active = nil
+    state.matrix_custom_until = 0
+    state.matrix_demo_until = 0
+    state.matrix_mood = nil
+    state.matrix_lamp = nil
+    stop_matrix()
+    return "Анимация на матрице остановлена."
+  end
+  local wants_play = t:find("покаж", 1, true) or t:find("включ", 1, true) or t:find("запуст", 1, true)
+    or t:find("анимац", 1, true) or t:find("матриц", 1, true)
+  if not wants_play then return nil end
+  local best, best_len = nil, 0
+  for key, anim in pairs(state.matrix_custom_by_name) do
+    if #key >= 3 and t:find(key, 1, true) and #key > best_len then
+      best, best_len = anim, #key
+    end
+  end
+  if not best then return nil end
+  if #matrix_targets() == 0 then
+    return "Не найдена матрица на 256 диодов."
+  end
+  play_custom_animation(best, nil)
+  return "Показываю анимацию «" .. tostring(best.name) .. "»."
+end
+
 local function music_tick()
   if not state.music_active then return end
   if #state.targets == 0 then
@@ -1407,7 +2110,9 @@ local function music_tick()
   local r_arr, g_arr, b_arr = render_frame(max_leds, spec, dt)
   for i = 1, #state.targets do
     local t = state.targets[i]
-    send_udp_frame(t, r_arr, g_arr, b_arr, t.led_count)
+    if not (state.matrix_active and is_matrix_target(t)) then
+      send_udp_frame(t, r_arr, g_arr, b_arr, t.led_count)
+    end
   end
 
   state.frame_count = state.frame_count + 1
@@ -1627,6 +2332,10 @@ local function handle_command(raw_text)
   -- 1. Music sync commands (don't require saying "ленту" if "светомузыка" is mentioned)
   local mr = handle_music_command(t)
   if mr then return mr end
+
+  -- 1b. Standalone 16x16 matrix animations by custom name
+  local xr = handle_matrix_command(t)
+  if xr then return xr end
 
   -- 2. All other commands must mention the strip / WLED / backlight / garland
   if not mentions_strip(t) then
@@ -2033,6 +2742,56 @@ local TOOLS = {
       return jarvis.json.encode(info)
     end,
   },
+  {
+    name = "wled_mood",
+    description = "Показать эмоцию, лампу или демо на WLED-матрице 16×16.",
+    parameters = {
+      type = "object",
+      properties = {
+        mood = {
+          type = "string",
+          description = "Режим: angry, kind, meh, happy, sad, surprised, love, laugh, sleepy, night, lava, candle, demo или off",
+        },
+        seconds = { type = "number", description = "Длительность в секундах для эмоции (2–30, по умолчанию 6)" },
+      },
+      required = { "mood" },
+    },
+    handler = function(args)
+      local m = jarvis.norm(tostring(args and args.mood or ""))
+      local secs = clamp(tonumber(args and args.seconds) or 6, 2, 30)
+      if not cfg_bool("matrix_enabled", false) then
+        return "Режим матрицы 16×16 выключен в настройках плагина WLED."
+      end
+      if #matrix_targets() == 0 then
+        return "Не найдена лента-матрица на 256 диодов (укажите matrix_strip или led_count = 256)."
+      end
+      if m == "off" or m == "stop" or m == "выкл" then
+        state.matrix_custom_active = nil
+        state.matrix_custom_until = 0
+        state.matrix_mood = nil
+        state.matrix_lamp = nil
+        state.matrix_demo_until = 0
+        sync_matrix_timer()
+        return "Матрица передана обратно WLED."
+      elseif m == "demo" or m == "демо" then
+        start_matrix_demo()
+        return "Запущено демо эмоций на матрице 16×16."
+      elseif m == "night" or m == "lava" or m == "candle" then
+        state.matrix_custom_active = nil
+        state.matrix_lamp = m
+        sync_matrix_timer()
+        return "Включён режим лампы на матрице: " .. m
+      elseif state.matrix_custom_by_name[m] then
+        local custom = state.matrix_custom_by_name[m]
+        play_custom_animation(custom, args and tonumber(args.seconds) or 0)
+        return "Показана своя анимация «" .. tostring(custom.name) .. "»."
+      elseif MATRIX_MOODS[m] then
+        show_matrix_mood(m, secs)
+        return "Показана эмоция на матрице: " .. m
+      end
+      return "Неизвестный режим матрицы: " .. tostring(m)
+    end,
+  },
 }
 
 -- =========================================================================
@@ -2063,6 +2822,13 @@ end
 
 local function apply_settings()
   build_targets()
+  rebuild_matrix_animations()
+  if state.matrix_custom_active then
+    local cur_key = jarvis.norm(state.matrix_custom_active.name or "")
+    local refreshed = state.matrix_custom_by_name[cur_key]
+    state.matrix_custom_active = refreshed
+    if not refreshed then state.matrix_custom_until = 0 end
+  end
   load_cache()
   ensure_watcher()
   if cfg_bool("music_enabled", false) then
@@ -2075,12 +2841,14 @@ local function apply_settings()
   elseif state.music_active and not state.auto_started then
     stop_music()
   end
+  sync_matrix_timer()
   update_status()
 end
 
 return {
   init = function()
     build_targets()
+    rebuild_matrix_animations()
     load_cache()
     -- Sync metadata slightly after start; auto-retry if Wi-Fi isn't ready yet
     jarvis.timers.after(600, function()
@@ -2090,6 +2858,7 @@ return {
         start_music(false)
       end
       ensure_watcher()
+      sync_matrix_timer()
     end)
     -- Report spectrum availability clearly on startup
     local ok, spec = pcall(jarvis.music.spectrum)
@@ -2109,11 +2878,86 @@ return {
     jarvis.timers.after(200, function()
       local ok = sync_wled_info()
       if not ok then ensure_retry() else cancel_retry() end
+      sync_matrix_timer()
     end)
   end,
 
   command = function(text, _ctx)
     return handle_command(text)
+  end,
+
+  page_render = function(req)
+    local opts = { "Выкл (отдать WLED)", "Спокойные глаза" }
+    local seen = {
+      ["выкл (отдать wled)"] = true,
+      ["спокойные глаза"] = true,
+    }
+    local rows = type(req) == "table" and type(req.values) == "table" and req.values.matrix_animations or nil
+    if type(rows) ~= "table" then
+      rows = cfg("matrix_animations", nil)
+    end
+    if type(rows) == "table" then
+      for i = 1, #rows do
+        local row = rows[i]
+        if type(row) == "table" then
+          local enabled = row.enabled
+          if enabled == nil then enabled = true end
+          if type(enabled) == "string" then enabled = enabled == "true" or enabled == "1" end
+          local nm = trim(tostring(row.name or ""))
+          if enabled and nm ~= "" then
+            local k = jarvis.norm(nm)
+            if not seen[k] then
+              seen[k] = true
+              opts[#opts + 1] = nm
+            end
+          end
+        end
+      end
+    end
+    return {
+      fields = {
+        matrix_idle_mode = {
+          options = opts,
+        },
+      },
+    }
+  end,
+
+  on_event = function(ev)
+    if type(ev) ~= "table" or not cfg_bool("matrix_enabled", false) then return end
+    local et = tostring(ev.type or "")
+    if et == "led.mood" then
+      if cfg_bool("matrix_follow_mood", true) then
+        local m = tostring(ev.mood or "")
+        if MATRIX_MOODS[m] then
+          show_matrix_mood(m, tonumber(ev.duration_s) or 5)
+        end
+      end
+    elseif et == "led.lamp" then
+      if cfg_bool("matrix_follow_lamp", true) then
+        local lamp = ev.lamp
+        if ev.on == true and (lamp == "night" or lamp == "lava" or lamp == "candle") then
+          state.matrix_lamp = lamp
+        else
+          state.matrix_lamp = nil
+        end
+        sync_matrix_timer()
+      end
+    elseif cfg_bool("matrix_follow_dialog", true) then
+      if et == "dialog.listening" then
+        state.matrix_dialog = "listening"
+        sync_matrix_timer()
+      elseif et == "dialog.thinking" then
+        state.matrix_dialog = "thinking"
+        sync_matrix_timer()
+      elseif et == "dialog.speaking_start" then
+        state.matrix_dialog = "speaking"
+        sync_matrix_timer()
+      elseif et == "dialog.speaking_end" or et == "dialog.ended" then
+        state.matrix_dialog = nil
+        sync_matrix_timer()
+      end
+    end
   end,
 
   panel_action = function(req)
@@ -2144,6 +2988,56 @@ return {
     elseif action == "next-palette" then
       local p = cycle_music_palette(1)
       return { message = "Палитра светомузыки: " .. (PALETTE_LABELS[p] or p) }
+    elseif action == "matrix-demo" then
+      if not cfg_bool("matrix_enabled", false) then
+        return { message = "Сначала включите «Режим матрицы 16×16» в настройках." }
+      end
+      if #matrix_targets() == 0 then
+        return { message = "Не найдена матрица на 256 диодов (задайте matrix_strip или led_count = 256)." }
+      end
+      if state.matrix_demo_until > jarvis.now() then
+        state.matrix_demo_until = 0
+        sync_matrix_timer()
+        return { message = "Тест эмоций остановлен." }
+      end
+      start_matrix_demo()
+      return { message = "Запущен цикл всех 9 эмоций на матрице 16×16." }
+    elseif action == "matrix-lamp" then
+      if not cfg_bool("matrix_enabled", false) then
+        return { message = "Сначала включите «Режим матрицы 16×16» в настройках." }
+      end
+      if #matrix_targets() == 0 then
+        return { message = "Не найдена матрица на 256 диодов (задайте matrix_strip или led_count = 256)." }
+      end
+      local seq = { "lava", "candle", "night", nil }
+      state.matrix_lamp_test_idx = (state.matrix_lamp_test_idx % #seq) + 1
+      state.matrix_lamp = seq[state.matrix_lamp_test_idx]
+      sync_matrix_timer()
+      return { message = state.matrix_lamp and ("Лампа на матрице: " .. state.matrix_lamp) or "Лампа на матрице выключена." }
+    elseif action == "matrix-play-custom" then
+      if not cfg_bool("matrix_enabled", false) then
+        return { message = "Сначала включите «Режим матрицы 16×16» в настройках." }
+      end
+      if #matrix_targets() == 0 then
+        return { message = "Не найдена матрица на 256 диодов (задайте matrix_strip или led_count = 256)." }
+      end
+      if #state.matrix_custom_list == 0 then
+        return { message = "Нет включённых своих анимаций в таблице «Свои анимации»." }
+      end
+      state.matrix_custom_idx = (state.matrix_custom_idx % #state.matrix_custom_list) + 1
+      local anim = state.matrix_custom_list[state.matrix_custom_idx]
+      play_custom_animation(anim, 0)
+      return { message = "Играет анимация: " .. tostring(anim.name) }
+    elseif action == "matrix-stop" then
+      state.matrix_custom_active = nil
+      state.matrix_custom_until = 0
+      state.matrix_demo_until = 0
+      state.matrix_mood = nil
+      state.matrix_lamp = nil
+      state.matrix_dialog = nil
+      state.matrix_lamp_test_idx = 0
+      stop_matrix()
+      return { message = "Тест матрицы остановлен (управление возвращено WLED)." }
     elseif action == "sync-info" then
       local ok, err = sync_wled_info()
       if not ok then return { message = "Ошибка связи с WLED: " .. tostring(err) } end
@@ -2167,6 +3061,7 @@ return {
 
   on_uninstall = function()
     stop_music()
+    stop_matrix()
     cancel_retry()
     if state.watch_timer then
       pcall(jarvis.timers.cancel, state.watch_timer)
